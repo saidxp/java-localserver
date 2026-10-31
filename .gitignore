@@ -1,0 +1,3 @@
+# Compiled Java classes / build output
+out/
+*.class
