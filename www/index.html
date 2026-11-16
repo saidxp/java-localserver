@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>LocalServer</title>
+</head>
+<body style="font-family:sans-serif;max-width:40rem;margin:2rem auto">
+  <h1>LocalServer is running</h1>
+  <p>This page was served statically from <code>www/index.html</code>.</p>
+  <ul>
+    <li><a href="/about.html">about.html</a> (static file)</li>
+    <li><a href="/files/">/files/</a> (directory listing enabled)</li>
+    <li><a href="/cgi/hello.py?name=world">/cgi/hello.py</a> (Python CGI)</li>
+    <li><a href="/session">/session</a> (cookie + server-side session)</li>
+    <li><a href="/moved">/moved</a> (301 redirect to this page)</li>
+    <li><a href="/nope.html">/nope.html</a> (404 error page)</li>
+  </ul>
+  <p>Upload a file:
+    <code>curl -F "file=@somefile" http://localhost:8080/uploads/</code>
+  </p>
+</body>
+</html>
