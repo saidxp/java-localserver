@@ -38,6 +38,6 @@ public final class SessionHandler implements Handler {
                 + "<h1>Session demo</h1><p>Your session id: <code>" + Html.escape(s.id()) + "</code></p>"
                 + "<p>You have visited this page <b>" + visits + "</b> time(s).</p>"
                 + "</body></html>");
-        return b.build();
+        return Handler.applyHead(request.method(), b.build());
     }
 }

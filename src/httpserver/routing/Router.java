@@ -27,7 +27,8 @@ import java.util.Set;
  * Resolves (port, request) to a virtual server, then to the longest-prefix
  * route and its handler. Method checks (405) happen here. Never throws to
  * the event loop.
- */
+*/
+
 public final class Router {
 
     private final AppConfig config;
@@ -96,6 +97,7 @@ public final class Router {
     }
 
     private HttpResponse route(VirtualServerConfig server, HttpRequest req) {
+        // < path > \\ {} 
         String path = req.path() == null ? "/" : req.path();
 
         // Path-traversal guard on the request target itself.
@@ -114,12 +116,9 @@ public final class Router {
                 : route.methods();
         HttpMethod method = req.method();
         HttpMethod forCheck = method == HttpMethod.HEAD ? HttpMethod.GET : method;
-        boolean methodOk = (forCheck != null && allowed.contains(forCheck))
-                || method == HttpMethod.OPTIONS
-                || method == HttpMethod.HEAD;
-        if (route.methods().isEmpty() && method == HttpMethod.HEAD) {
-            methodOk = allowed.contains(HttpMethod.GET);
-        }
+        boolean methodOk = (method != null && allowed.contains(method))
+                || (forCheck != null && allowed.contains(forCheck))
+                || method == HttpMethod.OPTIONS;
         if (!methodOk) {
             HttpResponse r = errors.build(HttpStatus.METHOD_NOT_ALLOWED,
                     "Method " + req.methodName() + " not allowed");

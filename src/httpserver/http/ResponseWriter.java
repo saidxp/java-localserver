@@ -33,6 +33,8 @@ public final class ResponseWriter {
         int cl = resp.forcedContentLength() >= 0
                 ? resp.forcedContentLength()
                 : resp.bodyBytes().length;
+        // Replace any existing Content-Length (the writer knows the real length).
+        headers.keySet().removeIf(k -> k.equalsIgnoreCase("Content-Length"));
         addHeader(headers, "Content-Length", Integer.toString(cl));
         if (!hasHeader(headers, "Connection")) {
             addHeader(headers, "Connection", keepAlive ? "keep-alive" : "close");
