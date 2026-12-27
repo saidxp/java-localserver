@@ -27,11 +27,9 @@ import java.util.Set;
  * Resolves (port, request) to a virtual server, then to the longest-prefix
  * route and its handler. Method checks (405) happen here. Never throws to
  * the event loop.
-*/
-
+ */
 public final class Router {
 
-    private final AppConfig config;
     private final Map<Integer, List<VirtualServerConfig>> serversByPort;
     private final ErrorPageHandler errors;
     private final ErrorPageHandler defaultErrors;
@@ -43,14 +41,7 @@ public final class Router {
     private final DeleteHandler deleteHandler;
 
     public Router(AppConfig config, SessionManager sessions) {
-        this.config = config;
-        Map<Integer, List<VirtualServerConfig>> map = new LinkedHashMap<>();
-        for (VirtualServerConfig s : config.servers()) {
-            for (int port : s.ports()) {
-                map.computeIfAbsent(port, k -> new ArrayList<>()).add(s);
-            }
-        }
-        this.serversByPort = map;
+        this.serversByPort = groupByPort(config);
 
         this.errors = new ErrorPageHandler(config.errorPages());
         this.defaultErrors = new ErrorPageHandler(null);
@@ -62,10 +53,21 @@ public final class Router {
         this.deleteHandler = new DeleteHandler(errors);
     }
 
+    /** Group each virtual server under every port it listens on. */
+    private static Map<Integer, List<VirtualServerConfig>> groupByPort(AppConfig config) {
+        Map<Integer, List<VirtualServerConfig>> map = new LinkedHashMap<>();
+        for (VirtualServerConfig s : config.servers()) {
+            for (int port : s.ports()) {
+                map.computeIfAbsent(port, k -> new ArrayList<>()).add(s);
+            }
+        }
+        return map;
+    }
+
     /** Handle a request on the given listening port. */
     public HttpResponse handle(int port, HttpRequest req) {
         try {
-            VirtualServerConfig server = resolveServer(port, req);
+            VirtualServerConfig server = resolveServer(port);
             if (server == null) {
                 return errors.build(HttpStatus.NOT_FOUND, "No server for port " + port);
             }
@@ -86,7 +88,7 @@ public final class Router {
      * Otherwise prefer the default server on that port, then the first one.
      * (The configuration does not model per-host server names.)
      */
-    public VirtualServerConfig resolveServer(int port, HttpRequest req) {
+    public VirtualServerConfig resolveServer(int port) {
         List<VirtualServerConfig> candidates = serversByPort.get(port);
         if (candidates == null || candidates.isEmpty()) return null;
         if (candidates.size() == 1) return candidates.get(0);
@@ -110,23 +112,43 @@ public final class Router {
             return errors.build(HttpStatus.NOT_FOUND, "No route for " + path);
         }
 
-        // Method acceptance (HEAD rides on GET). Empty config => GET/HEAD only.
-        Set<HttpMethod> allowed = route.methods().isEmpty()
-                ? ordered(HttpMethod.GET, HttpMethod.HEAD)
-                : route.methods();
+        Set<HttpMethod> allowed = allowedMethods(route);
         HttpMethod method = req.method();
-        HttpMethod forCheck = method == HttpMethod.HEAD ? HttpMethod.GET : method;
-        boolean methodOk = (method != null && allowed.contains(method))
-                || (forCheck != null && allowed.contains(forCheck))
-                || method == HttpMethod.OPTIONS;
-        if (!methodOk) {
-            HttpResponse r = errors.build(HttpStatus.METHOD_NOT_ALLOWED,
-                    "Method " + req.methodName() + " not allowed");
-            return r.toBuilder()
-                    .header("Allow", String.join(", ", names(allowed)))
-                    .build();
+        if (!isMethodAllowed(method, allowed)) {
+            return methodNotAllowed(req, allowed);
         }
+        return dispatch(req, server, route, path, method);
+    }
 
+    /** Route methods, or GET and HEAD when the route lists none. */
+    private static Set<HttpMethod> allowedMethods(RouteConfig route) {
+        if (!route.methods().isEmpty()) return route.methods();
+        return defaultMethods();
+    }
+
+    /**
+     * OPTIONS is always accepted. HEAD rides on GET, so a GET route also
+     * accepts HEAD.
+     */
+    private static boolean isMethodAllowed(HttpMethod method, Set<HttpMethod> allowed) {
+        if (method == null) return false;
+        if (method == HttpMethod.OPTIONS) return true;
+        if (allowed.contains(method)) return true;
+        return method == HttpMethod.HEAD && allowed.contains(HttpMethod.GET);
+    }
+
+    /** Build the 405 response with an Allow header that lists the route methods. */
+    private HttpResponse methodNotAllowed(HttpRequest req, Set<HttpMethod> allowed) {
+        return errors.build(HttpStatus.METHOD_NOT_ALLOWED,
+                "Method " + req.methodName() + " not allowed")
+                .toBuilder()
+                .header("Allow", String.join(", ", names(allowed)))
+                .build();
+    }
+
+    /** Call the handler that belongs to this route and method. */
+    private HttpResponse dispatch(HttpRequest req, VirtualServerConfig server,
+                                  RouteConfig route, String path, HttpMethod method) {
         if (route.isRedirect()) {
             return redirectHandler.handle(req, server, route);
         }
@@ -137,9 +159,6 @@ public final class Router {
             return cgiHandler.handle(req, server, route);
         }
 
-        if (method == null) {
-            return errors.build(HttpStatus.NOT_IMPLEMENTED, "Unsupported method");
-        }
         switch (method) {
             case GET:
             case HEAD:
@@ -160,23 +179,24 @@ public final class Router {
     public static RouteConfig matchRoute(VirtualServerConfig server, String path) {
         RouteConfig best = null;
         for (RouteConfig r : server.routes()) {
-            boolean matches;
-            if (r.path().equals("/")) {
-                matches = true; // catch-all root route
-            } else {
-                matches = path.equals(r.path())
-                        || path.startsWith(r.path() + "/");
-            }
-            if (matches && (best == null || r.path().length() > best.path().length())) {
+            if (matchesPrefix(r.path(), path)
+                    && (best == null || r.path().length() > best.path().length())) {
                 best = r;
             }
         }
         return best;
     }
 
-    private static Set<HttpMethod> ordered(HttpMethod... methods) {
+    /** True for the "/" catch-all, an exact match, or a path under the route. */
+    private static boolean matchesPrefix(String routePath, String path) {
+        if (routePath.equals("/")) return true;
+        return path.equals(routePath) || path.startsWith(routePath + "/");
+    }
+
+    private static Set<HttpMethod> defaultMethods() {
         Set<HttpMethod> set = new LinkedHashSet<>();
-        for (HttpMethod m : methods) set.add(m);
+        set.add(HttpMethod.GET);
+        set.add(HttpMethod.HEAD);
         return set;
     }
 

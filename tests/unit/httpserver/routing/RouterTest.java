@@ -74,8 +74,8 @@ public class RouterTest {
 
         // 2) Virtual server selection: default on that port wins; single server wins.
         check("default server on shared port selected",
-                "main".equals(router.resolveServer(8080, request("GET", "/")).name()),
-                router.resolveServer(8080, request("GET", "/")).name());
+                "main".equals(router.resolveServer(8080).name()),
+                router.resolveServer(8080).name());
         AppConfig single = new AppConfig(List.of(
                 new VirtualServerConfig("solo", "0.0.0.0", List.of(9090), false,
                         "www", "index.html", 1_048_576L,
@@ -83,8 +83,8 @@ public class RouterTest {
                 Map.of());
         Router singleRouter = new Router(single, new SessionManager());
         check("only server on port selected",
-                "solo".equals(singleRouter.resolveServer(9090, request("GET", "/")).name()),
-                String.valueOf(singleRouter.resolveServer(9090, request("GET", "/"))));
+                "solo".equals(singleRouter.resolveServer(9090).name()),
+                String.valueOf(singleRouter.resolveServer(9090)));
 
         // 3) 405 for a method not allowed on the route, with Allow header.
         HttpResponse resp = router.handle(8080, request("POST", "/"));
