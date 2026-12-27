@@ -10,11 +10,7 @@ import httpserver.util.Html;
 /** Serves redirect routes (301/302 + Location). */
 public final class RedirectHandler implements Handler {
 
-    private final ErrorPageHandler errors;
-
-    public RedirectHandler(ErrorPageHandler errors) {
-        this.errors = errors;
-    }
+    public RedirectHandler() { }
 
     @Override
     public HttpResponse handle(HttpRequest request, VirtualServerConfig server, RouteConfig route) {

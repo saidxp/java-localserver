@@ -27,7 +27,6 @@ public class EventLoop {
     private final long idleTimeoutMs;
 
     private volatile boolean running = false;
-    private long handledConnections = 0;
 
     public EventLoop(Router router, SessionManager sessions, long idleTimeoutMs) throws IOException {
         this.router = router;
@@ -96,9 +95,9 @@ public class EventLoop {
         client.configureBlocking(false);
         Connection conn = new Connection(client, listener.port(),
                 listener.primaryServer().clientMaxBodySize(), router);
-        SelectionKey clientKey = client.register(selector, SelectionKey.OP_READ, conn);
+        SelectionKey clientKey =         client.register(selector, SelectionKey.OP_READ, conn);
         conn.bindKey(clientKey);
-        handledConnections++;
+
     }
 
     private void sweep() {
@@ -116,8 +115,8 @@ public class EventLoop {
 
     private void closeOneConnection() {
         for (SelectionKey key : selector.keys()) {
-            if (key.attachment() instanceof Connection) {
-                ((Connection) key.attachment()).close();
+            if (key.attachment() instanceof Connection c) {
+                c.close();
                 return;
             }
         }
@@ -125,7 +124,7 @@ public class EventLoop {
 
     private void closeKey(SelectionKey key) {
         try {
-            if (key.attachment() instanceof Connection) ((Connection) key.attachment()).close();
+            if (key.attachment() instanceof Connection c) c.close();
             key.channel().close();
         } catch (IOException ignored) { }
         key.cancel();

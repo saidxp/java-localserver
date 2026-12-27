@@ -44,7 +44,7 @@ public final class Router {
 
         this.errors = new ErrorPageHandler(config.errorPages());
         this.defaultErrors = new ErrorPageHandler(null);
-        this.redirectHandler = new RedirectHandler(errors);
+        this.redirectHandler = new RedirectHandler();
         this.sessionHandler = new SessionHandler(sessions);
         this.cgiHandler = new CgiHandler(errors);
         this.staticHandler = new StaticFileHandler(errors);
@@ -87,7 +87,6 @@ public final class Router {
     }
 
     private HttpResponse route(VirtualServerConfig server, HttpRequest req) {
-        // < path > \\ {} 
         String path = req.path() == null ? "/" : req.path();
 
         // Path-traversal guard on the request target itself.

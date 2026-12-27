@@ -25,10 +25,6 @@ public class Session {
 
     public long lastAccessed() { return lastAccessed; }
 
-    public Object get(String key) { return attributes.get(key); }
-
-    public void set(String key, Object value) { attributes.put(key, value); }
-
     /** Increment an integer counter attribute; returns the new value. */
     public int increment(String key) {
         Object cur = attributes.get(key);
