@@ -9,13 +9,7 @@ import java.util.Map;
  */
 public final class Cookie {
 
-    public final String name;
-    public final String value;
-
-    public Cookie(String name, String value) {
-        this.name = name;
-        this.value = value;
-    }
+    private Cookie() { }
 
     /** Parse a raw Cookie header value ("a=1; b=2") into a map. */
     public static Map<String, String> parseRequest(String headerValue) {

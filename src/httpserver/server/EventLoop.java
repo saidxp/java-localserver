@@ -105,8 +105,7 @@ public class EventLoop {
         long now = System.currentTimeMillis();
         for (SelectionKey key : new ArrayList<>(selector.keys())) {
             Object att = key.attachment();
-            if (att instanceof Connection) {
-                Connection c = (Connection) att;
+            if (att instanceof Connection c) {
                 if (!c.isClosed() && now - c.lastActivity() > idleTimeoutMs) {
                     c.close();
                 }

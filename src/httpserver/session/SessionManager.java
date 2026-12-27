@@ -38,8 +38,6 @@ public final class SessionManager {
         sessions.entrySet().removeIf(e -> now - e.getValue().lastAccessed() > ttlMillis);
     }
 
-    public int count() { return sessions.size(); }
-
     private String newId() {
         byte[] b = new byte[16];
         random.nextBytes(b);

@@ -8,6 +8,7 @@ import java.util.Set;
 /**
  * Immutable configuration for one route ("location").
  */
+
 public record RouteConfig(
         String path,
         Set<HttpMethod> methods,
@@ -22,6 +23,7 @@ public record RouteConfig(
         HttpStatus redirectCode
 ) {
 
+    // <=> \ {<=>} 
     public boolean accepts(HttpMethod method) {
         return methods.isEmpty() || methods.contains(method);
     }

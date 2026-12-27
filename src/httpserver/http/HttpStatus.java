@@ -40,11 +40,4 @@ public enum HttpStatus {
         HttpStatus s = fromCode(code);
         return s == null ? "Unknown" : s.reason;
     }
-
-    /** The status codes this project serves as dedicated error pages. */
-    public static boolean isErrorPage(HttpStatus status) {
-        return status == BAD_REQUEST || status == FORBIDDEN || status == NOT_FOUND
-                || status == METHOD_NOT_ALLOWED || status == PAYLOAD_TOO_LARGE
-                || status == INTERNAL_SERVER_ERROR;
-    }
 }

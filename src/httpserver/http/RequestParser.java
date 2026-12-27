@@ -1,5 +1,7 @@
 package httpserver.http;
 
+import httpserver.util.ByteSearch;
+
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -61,6 +63,7 @@ public final class RequestParser {
 
     private static final String TCHAR =
             "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    private static final int MAX_HEADER_BYTES = 64 * 1024;
 
     private RequestParser() { }
 
@@ -73,7 +76,7 @@ public final class RequestParser {
         int headerEnd = indexOfCRLFCRLF(data);
         if (headerEnd < 0) {
             // Guard against an unbounded header phase.
-            if (data.length > 64 * 1024) {
+            if (data.length > MAX_HEADER_BYTES) {
                 return Result.error(HttpStatus.BAD_REQUEST, "Request header too large");
             }
             return Result.incomplete();
@@ -121,8 +124,10 @@ public final class RequestParser {
             if (!isValidHeaderValue(value)) {
                 return Result.error(HttpStatus.BAD_REQUEST, "Invalid header value");
             }
-            builder.addHeader(name, value);
             headerMap.computeIfAbsent(name.toLowerCase(Locale.ROOT), k -> new ArrayList<>()).add(value);
+        }
+        for (Map.Entry<String, List<String>> e : headerMap.entrySet()) {
+            for (String v : e.getValue()) builder.addHeader(e.getKey(), v);
         }
 
         // 3) Body framing.
@@ -179,7 +184,6 @@ public final class RequestParser {
             return Result.error(HttpStatus.BAD_REQUEST, "Invalid Content-Length");
         }
         long contentLength = parsedLength;
-        builder.contentLength(contentLength);
 
         if (contentLength > maxBody) {
             return Result.error(HttpStatus.PAYLOAD_TOO_LARGE, "Body exceeds limit");
@@ -269,11 +273,11 @@ public final class RequestParser {
                 while (true) {
                     int end = indexOfCRLF(data, i);
                     if (end < 0) {
-                        if (data.length - i > 64 * 1024) return null;
+                        if (data.length - i > MAX_HEADER_BYTES) return null;
                         return outIncompleteIfValid(out, i);
                     }
                     trailerBytes += (end - i) + 2;
-                    if (trailerBytes > 64 * 1024) return null;
+                    if (trailerBytes > MAX_HEADER_BYTES) return null;
                     if (end == i) {
                         // Empty line: the chunked body is fully consumed.
                         i = end + 2;
@@ -354,22 +358,10 @@ public final class RequestParser {
     }
 
     private static int indexOfCRLFCRLF(byte[] data) {
-        return indexOf(data, new byte[]{'\r', '\n', '\r', '\n'}, 0);
+        return ByteSearch.indexOf(data, new byte[]{'\r', '\n', '\r', '\n'}, 0);
     }
 
     private static int indexOfCRLF(byte[] data, int from) {
-        return indexOf(data, new byte[]{'\r', '\n'}, from);
-    }
-
-    /** Find a sub-sequence in data starting at {@code from}; -1 if not found. */
-    private static int indexOf(byte[] data, byte[] seq, int from) {
-        outer:
-        for (int i = from; i <= data.length - seq.length; i++) {
-            for (int j = 0; j < seq.length; j++) {
-                if (data[i + j] != seq[j]) continue outer;
-            }
-            return i;
-        }
-        return -1;
+        return ByteSearch.indexOf(data, new byte[]{'\r', '\n'}, from);
     }
 }

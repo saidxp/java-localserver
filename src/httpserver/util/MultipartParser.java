@@ -11,7 +11,6 @@ public final class MultipartParser {
     public static final class Part {
         public String fieldName;
         public String fileName;
-        public String contentType;
         public byte[] content;
     }
 
@@ -21,14 +20,14 @@ public final class MultipartParser {
         List<Part> parts = new ArrayList<>();
         byte[] delim = ("--" + boundary).getBytes(StandardCharsets.UTF_8);
         int i;
-        int start = indexOf(body, delim, 0);
+        int start = ByteSearch.indexOf(body, delim, 0);
         if (start < 0) return parts;
         i = start + delim.length;
         while (true) {
             // skip CRLF or closing "--" after boundary
             if (i + 1 < body.length && body[i] == '-' && body[i + 1] == '-') break; // final
             if (i + 1 < body.length && body[i] == '\r' && body[i + 1] == '\n') i += 2;
-            int next = indexOf(body, delim, i);
+            int next = ByteSearch.indexOf(body, delim, i);
             if (next < 0) break;
             // section is body[i .. next-2] (strip trailing CRLF before delimiter)
             int sectionEnd = next;
@@ -42,14 +41,14 @@ public final class MultipartParser {
 
     private static Part parsePart(byte[] section) {
         Part p = new Part();
-        int sep = indexOf(section, new byte[]{'\r', '\n', '\r', '\n'}, 0);
+        int sep = ByteSearch.indexOf(section, new byte[]{'\r', '\n', '\r', '\n'}, 0);
         int bodyStart;
         String headers;
         if (sep >= 0) {
             headers = new String(section, 0, sep, StandardCharsets.UTF_8);
             bodyStart = sep + 4;
         } else {
-            int lf = indexOf(section, new byte[]{'\n', '\n'}, 0);
+            int lf = ByteSearch.indexOf(section, new byte[]{'\n', '\n'}, 0);
             if (lf < 0) {
                 headers = "";
                 bodyStart = 0;
@@ -64,8 +63,6 @@ public final class MultipartParser {
             if (lower.startsWith("content-disposition:")) {
                 p.fieldName = dispAttr(line, "name");
                 p.fileName = dispAttr(line, "filename");
-            } else if (lower.startsWith("content-type:")) {
-                p.contentType = line.substring(line.indexOf(':') + 1).trim();
             }
         }
         return p;
@@ -84,16 +81,5 @@ public final class MultipartParser {
         int end = eq;
         while (end < dispositionLine.length() && dispositionLine.charAt(end) != ';') end++;
         return dispositionLine.substring(eq, end).trim();
-    }
-
-    public static int indexOf(byte[] data, byte[] seq, int from) {
-        outer:
-        for (int i = from; i <= data.length - seq.length; i++) {
-            for (int j = 0; j < seq.length; j++) {
-                if (data[i + j] != seq[j]) continue outer;
-            }
-            return i;
-        }
-        return -1;
     }
 }

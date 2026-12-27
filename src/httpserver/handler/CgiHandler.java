@@ -5,13 +5,11 @@ import httpserver.config.VirtualServerConfig;
 import httpserver.http.HttpRequest;
 import httpserver.http.HttpResponse;
 import httpserver.http.HttpStatus;
-import httpserver.util.PathResolver;
 import httpserver.util.ProcessRunner;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,9 +33,7 @@ public final class CgiHandler implements Handler {
 
     @Override
     public HttpResponse handle(HttpRequest request, VirtualServerConfig server, RouteConfig route) {
-        String base = route.root() != null ? route.root() : server.root();
-        Path baseRoot = Paths.get(base).toAbsolutePath().normalize();
-        Path target = PathResolver.resolveUnder(baseRoot, PathResolver.stripPrefix(request.path(), route.path()));
+        Path target = Handler.resolveTarget(request, server, route);
         if (target == null) return errors.build(HttpStatus.FORBIDDEN, "Forbidden path");
         if (!Files.isRegularFile(target)) {
             return errors.build(HttpStatus.NOT_FOUND, "CGI script not found");

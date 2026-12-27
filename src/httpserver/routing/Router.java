@@ -17,7 +17,6 @@ import httpserver.http.HttpStatus;
 import httpserver.session.SessionManager;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +40,7 @@ public final class Router {
     private final DeleteHandler deleteHandler;
 
     public Router(AppConfig config, SessionManager sessions) {
-        this.serversByPort = groupByPort(config);
+        this.serversByPort = config.serversByPort();
 
         this.errors = new ErrorPageHandler(config.errorPages());
         this.defaultErrors = new ErrorPageHandler(null);
@@ -51,17 +50,6 @@ public final class Router {
         this.staticHandler = new StaticFileHandler(errors);
         this.uploadHandler = new UploadHandler(errors);
         this.deleteHandler = new DeleteHandler(errors);
-    }
-
-    /** Group each virtual server under every port it listens on. */
-    private static Map<Integer, List<VirtualServerConfig>> groupByPort(AppConfig config) {
-        Map<Integer, List<VirtualServerConfig>> map = new LinkedHashMap<>();
-        for (VirtualServerConfig s : config.servers()) {
-            for (int port : s.ports()) {
-                map.computeIfAbsent(port, k -> new ArrayList<>()).add(s);
-            }
-        }
-        return map;
     }
 
     /** Handle a request on the given listening port. */

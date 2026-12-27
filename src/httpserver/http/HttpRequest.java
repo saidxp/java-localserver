@@ -17,19 +17,16 @@ public final class HttpRequest {
 
     private final HttpMethod method;
     private final String methodName;
-    private final String target;
     private final String path;
     private final String queryString;
     private final String version;
     private final Map<String, List<String>> headers;
     private final byte[] body;
     private final boolean chunked;
-    private final long contentLength;
 
     private HttpRequest(Builder b) {
         this.method = b.method;
         this.methodName = b.methodName;
-        this.target = b.target;
         this.path = b.path;
         this.queryString = b.queryString;
         this.version = b.version;
@@ -40,7 +37,6 @@ public final class HttpRequest {
         this.headers = Collections.unmodifiableMap(hm);
         this.body = b.body == null ? new byte[0] : b.body;
         this.chunked = b.chunked;
-        this.contentLength = b.contentLength;
     }
 
     /** Parsed method; null when the token is not a known HTTP method. */
@@ -49,7 +45,6 @@ public final class HttpRequest {
     /** Raw method token as received, e.g. "GET". Used in messages. */
     public String methodName() { return methodName; }
 
-    public String target() { return target; }
     public String path() { return path; }
     public String queryString() { return queryString; }
     public String version() { return version; }
@@ -60,15 +55,10 @@ public final class HttpRequest {
         return (v == null || v.isEmpty()) ? null : v.get(0);
     }
 
-    public List<String> headers(String name) {
-        return headers.getOrDefault(name.toLowerCase(Locale.ROOT), List.of());
-    }
-
     public byte[] body() { return body; }
     public int bodyLength() { return body.length; }
 
     public boolean isChunked() { return chunked; }
-    public long contentLength() { return contentLength; }
 
     /** Whether the connection should be kept alive (HTTP/1.1 default unless closed). */
     public boolean keepAlive() {
@@ -83,14 +73,12 @@ public final class HttpRequest {
     public static final class Builder {
         private HttpMethod method;
         private String methodName = "";
-        private String target = "";
         private String path = "/";
         private String queryString = "";
         private String version = "HTTP/1.1";
         private final Map<String, List<String>> headers = new LinkedHashMap<>();
         private byte[] body = new byte[0];
         private boolean chunked;
-        private long contentLength = -1;
 
         public Builder method(String raw) {
             this.methodName = raw == null ? "" : raw;
@@ -105,13 +93,13 @@ public final class HttpRequest {
         }
 
         public Builder target(String t) {
-            this.target = t == null ? "" : t;
-            int q = this.target.indexOf('?');
+            String value = t == null ? "" : t;
+            int q = value.indexOf('?');
             if (q >= 0) {
-                this.path = UrlUtils.urlDecode(this.target.substring(0, q));
-                this.queryString = this.target.substring(q + 1);
+                this.path = UrlUtils.urlDecode(value.substring(0, q));
+                this.queryString = value.substring(q + 1);
             } else {
-                this.path = UrlUtils.urlDecode(this.target);
+                this.path = UrlUtils.urlDecode(value);
                 this.queryString = "";
             }
             return this;
@@ -134,11 +122,6 @@ public final class HttpRequest {
 
         public Builder chunked(boolean c) {
             this.chunked = c;
-            return this;
-        }
-
-        public Builder contentLength(long n) {
-            this.contentLength = n;
             return this;
         }
 

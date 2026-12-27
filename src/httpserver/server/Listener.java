@@ -21,10 +21,6 @@ public final class Listener {
 
     public int port() { return port; }
 
-    public ServerSocketChannel channel() { return channel; }
-
-    public List<VirtualServerConfig> servers() { return servers; }
-
     /** Default server on this port, or the first one when none is marked default. */
     public VirtualServerConfig primaryServer() {
         for (VirtualServerConfig s : servers) {

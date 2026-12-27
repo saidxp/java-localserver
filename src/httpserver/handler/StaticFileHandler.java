@@ -7,12 +7,10 @@ import httpserver.http.HttpResponse;
 import httpserver.http.HttpStatus;
 import httpserver.util.Html;
 import httpserver.util.MimeTypes;
-import httpserver.util.PathResolver;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -27,9 +25,7 @@ public final class StaticFileHandler implements Handler {
 
     @Override
     public HttpResponse handle(HttpRequest request, VirtualServerConfig server, RouteConfig route) {
-        String base = route.root() != null ? route.root() : server.root();
-        Path baseRoot = Paths.get(base).toAbsolutePath().normalize();
-        Path target = PathResolver.resolveUnder(baseRoot, PathResolver.stripPrefix(request.path(), route.path()));
+        Path target = Handler.resolveTarget(request, server, route);
         if (target == null) return errors.build(HttpStatus.FORBIDDEN, "Forbidden path");
 
         HttpResponse resp = serveStatic(server, route, target);

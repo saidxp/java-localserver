@@ -2,6 +2,7 @@ package httpserver.handler;
 
 import httpserver.http.HttpResponse;
 import httpserver.http.HttpStatus;
+import httpserver.util.Html;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -42,7 +43,7 @@ public final class ErrorPageHandler {
         } else {
             // Custom page may contain placeholders for message and code.
             String text = new String(page, StandardCharsets.UTF_8);
-            text = text.replace("{{message}}", escape(message == null ? "" : message));
+            text = text.replace("{{message}}", Html.escape(message));
             text = text.replace("{{code}}", Integer.toString(code));
             page = text.getBytes(StandardCharsets.UTF_8);
         }
@@ -59,11 +60,7 @@ public final class ErrorPageHandler {
                 + "<title>" + code + " " + reason + "</title></head>"
                 + "<body style=\"font-family:sans-serif;text-align:center;padding:3rem\">"
                 + "<h1>" + code + " " + reason + "</h1>"
-                + "<p>" + escape(message == null ? reason : message) + "</p>"
+                + "<p>" + Html.escape(message == null ? reason : message) + "</p>"
                 + "<hr><small>LocalServer</small></body></html>";
-    }
-
-    private static String escape(String s) {
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 }

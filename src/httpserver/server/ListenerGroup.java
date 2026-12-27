@@ -6,7 +6,6 @@ import httpserver.config.VirtualServerConfig;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -19,15 +18,8 @@ public final class ListenerGroup {
     private final List<Listener> listeners = new ArrayList<>();
 
     public ListenerGroup(EventLoop loop, AppConfig config) throws IOException {
-        Map<Integer, List<VirtualServerConfig>> byPort = new LinkedHashMap<>();
-        for (VirtualServerConfig sc : config.servers()) {
-            for (int port : sc.ports()) {
-                byPort.computeIfAbsent(port, k -> new ArrayList<>()).add(sc);
-            }
-        }
-
         try {
-            for (Map.Entry<Integer, List<VirtualServerConfig>> e : byPort.entrySet()) {
+            for (Map.Entry<Integer, List<VirtualServerConfig>> e : config.serversByPort().entrySet()) {
                 int port = e.getKey();
                 List<VirtualServerConfig> group = List.copyOf(e.getValue());
                 VirtualServerConfig primary = group.get(0);

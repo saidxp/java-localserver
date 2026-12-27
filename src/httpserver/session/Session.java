@@ -36,6 +36,4 @@ public class Session {
         attributes.put(key, next);
         return next;
     }
-
-    public Map<String, Object> attributes() { return attributes; }
 }
