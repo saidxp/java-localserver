@@ -53,18 +53,20 @@ public class Connection {
 
     public long lastActivity() { return lastActivity; }
 
-    /** Called by the event loop when this channel is OP_READ. */
+    /**
+     * Called by the event loop when this channel is OP_READ. Does one read
+     * per select; if more bytes are ready, the selector calls again.
+     */
     public void onReadable() throws IOException {
         lastActivity = System.currentTimeMillis();
 
         ByteBuffer tmp = ByteBuffer.allocate(READ_CHUNK);
-        int n;
-        while ((n = channel.read(tmp)) > 0) {
+        int n = channel.read(tmp);
+        if (n > 0) {
             tmp.flip();
             byte[] chunk = new byte[tmp.remaining()];
             tmp.get(chunk);
             inbound.write(chunk);
-            tmp.clear();
             // Hard cap: headers + body can't exceed maxBody plus a margin.
             if (inbound.size() > maxBody + 64 * 1024) {
                 enqueue(ResponseWriter.write(routerError(HttpStatus.PAYLOAD_TOO_LARGE), false));
@@ -72,9 +74,7 @@ public class Connection {
                 updateInterest();
                 return;
             }
-            if (n < READ_CHUNK) break; // nothing more immediately available
-        }
-        if (n == -1) {
+        } else if (n == -1) {
             // Peer closed. If we have buffered bytes, still try to parse them.
             if (inbound.size() == 0) {
                 close();
@@ -143,18 +143,19 @@ public class Connection {
         }
     }
 
-    /** Called by the event loop when this channel is OP_WRITE. */
+    /**
+     * Called by the event loop when this channel is OP_WRITE. Does one write
+     * per select; the selector calls again while the socket has room.
+     */
     public void onWritable() throws IOException {
         lastActivity = System.currentTimeMillis();
-        while (!outbound.isEmpty()) {
+        if (!outbound.isEmpty()) {
             ByteBuffer buf = outbound.peek();
             channel.write(buf);
-            if (buf.hasRemaining()) {
-                return; // kernel send buffer full; we'll be notified again
+            if (!buf.hasRemaining()) {
+                outbound.poll();
             }
-            outbound.poll();
         }
-        // All flushed.
         updateInterest();
     }
 

@@ -22,7 +22,7 @@ only (`java.nio`). This file follows one request from the network to the reply.
 
 ```mermaid
 flowchart TD
-    A[Browser sends a request to host:port] --> B[Server socket listens on the port<br/>Server.java]
+    A[Browser sends a request to host:port] --> B[Server socket listens on the port<br/>ListenerGroup.java]
     B --> C[One Selector wakes up<br/>EventLoop.run]
     C --> D[accept makes a SocketChannel, non-blocking<br/>EventLoop.accept]
     D --> E[A Connection object is made and stored on the key<br/>Connection.java]
@@ -43,7 +43,7 @@ flowchart TD
 `Connection` holds the state of one client:
 
 - `SocketChannel channel` — the TCP channel.
-- `ServerConfig server` — which server (and so which root, routes and limits).
+- `VirtualServerConfig server` — which server (and so which root, routes and limits) for this request.
 - `Router router` — shared, the same object for every client.
 - `ByteArrayOutputStream inbound` — bytes read but not used yet.
 - `Deque<ByteBuffer> outbound` — responses that are not fully sent.
@@ -60,15 +60,15 @@ The `Connection` object is the attachment of the `SelectionKey`. So the
 
 `Main.main` reads `config.json` with `ConfigLoader`. It checks the config and
 stops if the config is bad (fail fast). Then it makes one `SessionManager`, one
-`Router`, one `EventLoop`, and one `Server` for each server in the config.
+`ServerMetrics`, one `EventLoop`, one `Router`, and one `ListenerGroup` that
+binds one listener for each port in the config.
 
 ### 2. Listen
 
-`Server` binds one channel for each port of its config, then calls
+`ListenerGroup` binds one channel for each port in the config, then calls
 `EventLoop.listen`. The channel is set to non-blocking and registered with
 `OP_ACCEPT`. The attachment is a small `Listener` object that holds the
-`ServerConfig`. That is how the loop knows which server a new client belongs
-to.
+virtual servers for that port. The `Host` header then picks the virtual server.
 
 ### 3. The one thread
 
@@ -100,16 +100,17 @@ From now on the client is stored in the selector.
 
 ### 5. Read
 
-`onReadable` reads up to 8192 bytes per call, in a loop. It appends the bytes
-to `inbound`. If the buffer is larger than the body limit plus a margin, it
-sends 413 and closes. Then it calls `processBuffered`.
+`onReadable` does one read of up to 8192 bytes per select. It appends the
+bytes to `inbound`. If the buffer is larger than the body limit plus a margin,
+it sends 413 and closes. Then it calls `processBuffered`. If more bytes are
+ready, the selector calls `onReadable` again.
 
 ### 6. Parse
 
 `processBuffered` loops while the inbound buffer has bytes:
 
 - `INCOMPLETE` — wait for more bytes. The loop stops.
-- `ERROR` — send the error page (`error.java`) and close.
+- `ERROR` — send the error page (`ErrorPageHandler.java`) and close.
 - `COMPLETE` — take the `HttpRequest`, call the router, queue the reply, and
   remove only the bytes of that request. The rest stays for pipelining. For a
   CGI route the router starts a `CgiJob`; the reply comes later from
@@ -124,7 +125,7 @@ route prefix:
 flowchart TD
     H["Router.handle(server, request)<br/>longest-prefix route match"] --> M{"Method check<br/>and route kind"}
     M -->|"route has a redirect"| R["moved -> 301"]
-    M -->|"route has a CGI extension"| C["CGIHandler starts a CgiJob;<br/>the event loop polls it"]
+    M -->|"route has a CGI extension"| C["CgiHandler starts a CgiJob;<br/>the event loop polls it"]
     M -->|"POST to an upload route"| U["write the body to a file"]
     M -->|"DELETE"| D["delete the file"]
     M -->|"/session"| S["read or set the session cookie"]
@@ -145,9 +146,9 @@ output bytes that are ready, so no reader thread is used.
 ### 9. Write
 
 The buffer gets in the `outbound` queue. The key is set to `OP_WRITE` only
-while the queue is not empty. `onWritable` writes what the socket takes. A
-short write keeps the buffer and tries again later, so a slow client never
-stops the thread.
+while the queue is not empty. `onWritable` does one write per select, of what
+the socket takes. A short write keeps the buffer and tries again later, so a
+slow client never stops the thread.
 
 ### 10. Keep-alive or close
 
@@ -165,7 +166,7 @@ Every line of code, what the OS or Java does, and what changes in memory.
 | 1 | `ServerSocketChannel.open()` | Java asks the kernel for a socket | a socket exists: not bound, not listening |
 | 2 | `channel.socket().bind(address)` | kernel: marks the socket LISTEN, makes an accept queue (backlog, ~50 by default) | port 8080 is open. The kernel answers SYNs. `ss -lnt` shows `LISTEN` |
 | 3 | `configureBlocking(false)` | sets `O_NONBLOCK` on the socket | calls on this socket never sleep |
-| 4 | `register(selector, OP_ACCEPT, new Listener(config))` | the selector keeps 3 things: channel, events, attachment | the selector watches 1 channel. A `Listener` object holds the `ServerConfig` |
+| 4 | `register(selector, OP_ACCEPT, new Listener(...))` | the selector keeps 3 things: channel, events, attachment | the selector watches 1 channel. A `Listener` object holds the virtual servers for that port |
 | 5 | `select(1000)` | kernel: "which watched sockets are ready? sleep up to 1 s" | the thread is parked in the kernel. No CPU used |
 | 6 | client connects (outside this code) | kernel: SYN -> SYN-ACK -> ACK. The connection goes into the accept queue. The listener becomes readable | the queue has 1 item; `Recv-Q` in `ss` shows 1; `select` returns 1 |
 | 7 | `it.next(); it.remove();` | the selector gives the ready key; `remove()` clears it from the ready set | you hold the **listening** key |
@@ -259,10 +260,10 @@ clients. It is a test setting, not a server limit.
 | Step | File |
 | --- | --- |
 | Start the process and read `config.json` | `Main.java` |
-| Bind one listening socket for each port | `Server.java` |
+| Bind one listening socket for each port | `ListenerGroup.java` |
 | Run the one thread, accept clients, dispatch events | `EventLoop.java` |
 | Hold one client: buffers, state, keep-alive | `Connection.java` |
 | Turn raw bytes into an `HttpRequest` | `RequestParser.java` |
 | Choose the route and build the answer | `Router.java` |
 | Make the status line, headers and body | `HttpResponse.java` |
-| Send an error page | `error.java` |
+| Send an error page | `ErrorPageHandler.java` |

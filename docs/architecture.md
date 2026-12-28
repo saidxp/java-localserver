@@ -24,8 +24,8 @@ flowchart TB
         Http["HttpRequest / HttpResponse / HttpStatus"]
     end
     subgraph DISPATCH["DISPATCH - decides what to do and does it"]
-        Router["Router -> RouteConfig / ServerConfig"]
-        Handlers["CGIHandler / error / Session* / Cookie"]
+        Router["Router -> RouteConfig / VirtualServerConfig"]
+        Handlers["CgiHandler / ErrorPageHandler / Session* / Cookie"]
         Router --> Handlers
     end
     BOOTSTRAP --> EVENT --> CONN --> DOMAIN --> DISPATCH
@@ -36,17 +36,17 @@ The OOP "contract" of every class — what it owns and what it must never do:
 | Class | Owns | Must never |
 |---|---|---|
 | [`Main`](../src/httpserver/Main.java) | object wiring, lifecycle | do any request work |
-| [`ConfigLoader`](../src/httpserver/ConfigLoader.java) | JSON → typed config + validation | run after startup |
-| [`Server`](../src/httpserver/Server.java) | binding N ports of one logical server | handle requests |
-| [`EventLoop`](../src/httpserver/EventLoop.java) | thread scheduling, accept, idle/session sweeps | parse or serve HTTP |
-| [`Connection`](../src/httpserver/Connection.java) | per-client byte buffers + state machine | know HTTP semantics |
-| [`RequestParser`](../src/httpserver/RequestParser.java) | bytes → request (or verdict) | touch sockets |
-| [`HttpRequest`](../src/httpserver/HttpRequest.java) / [`HttpResponse`](../src/httpserver/HttpResponse.java) | request/response data + (de)serialization | do I/O or routing |
-| [`Router`](../src/httpserver/Router.java) | strategy choice + all guards (403/404/405/413) | throw to the caller |
-| [`ServerConfig`](../src/httpserver/ServerConfig.java) / [`RouteConfig`](../src/httpserver/RouteConfig.java) | declarative behavior per server/location | change at runtime (all fields `final`) |
+| [`ConfigLoader`](../src/httpserver/config/ConfigLoader.java) | JSON → typed config + validation | run after startup |
+| [`ListenerGroup`](../src/httpserver/server/ListenerGroup.java) / [`Listener`](../src/httpserver/server/Listener.java) | binding one listening channel per unique port, holding the virtual servers for that port | handle requests |
+| [`EventLoop`](../src/httpserver/server/EventLoop.java) | thread scheduling, accept, idle/session sweeps, polling pending jobs | parse or serve HTTP |
+| [`Connection`](../src/httpserver/server/Connection.java) | per-client byte buffers + state machine | know HTTP semantics |
+| [`RequestParser`](../src/httpserver/http/RequestParser.java) | bytes → request (or verdict) | touch sockets |
+| [`HttpRequest`](../src/httpserver/http/HttpRequest.java) / [`HttpResponse`](../src/httpserver/http/HttpResponse.java) / [`ResponseWriter`](../src/httpserver/http/ResponseWriter.java) | request/response data + (de)serialization | do I/O or routing |
+| [`Router`](../src/httpserver/routing/Router.java) | strategy choice + all guards (403/404/405/413) | throw to the caller |
+| [`VirtualServerConfig`](../src/httpserver/config/VirtualServerConfig.java) / [`RouteConfig`](../src/httpserver/config/RouteConfig.java) | declarative behavior per server/location | change at runtime (all fields `final`) |
 | [`CgiHandler`](../src/httpserver/handler/CgiHandler.java) / [`CgiJob`](../src/httpserver/handler/CgiJob.java) | CGI protocol + one running child process | block the event loop (polled; 5 s timeout) |
-| [`error`](../src/httpserver/error.java) | always produce a valid error page | fail (falls back to built-in HTML) |
-| [`SessionManager`](../src/httpserver/utils/SessionManager.java) / [`Session`](../src/httpserver/utils/Session.java) / [`Cookie`](../src/httpserver/utils/Cookie.java) | session state, cookie parse/build | know about routes |
+| [`ErrorPageHandler`](../src/httpserver/handler/ErrorPageHandler.java) | always produce a valid error page | fail (falls back to built-in HTML) |
+| [`SessionManager`](../src/httpserver/session/SessionManager.java) / [`Session`](../src/httpserver/session/Session.java) / [`Cookie`](../src/httpserver/session/Cookie.java) | session state, cookie parse/build | know about routes |
 
 Two invariants the whole design protects:
 
@@ -64,13 +64,13 @@ Two invariants the whole design protects:
 ```mermaid
 flowchart TD
     MAIN["main(args)"] --> LOAD["ConfigLoader.load(config.json)<br/>fail fast -> exit(1) on bad config"]
-    LOAD --> APP["AppConfig -> [ServerConfig -> [RouteConfig...]]"]
+    LOAD --> APP["AppConfig -> [VirtualServerConfig -> [RouteConfig...]]"]
     MAIN --> SM["new SessionManager()<br/>shared across all servers"]
-    MAIN --> ROUTER["new Router(config, sessions)<br/>shared across all servers"]
-    MAIN --> LOOP["new EventLoop(router, sessions, 15s)<br/>the ONLY thread, ONE Selector"]
-    MAIN --> SERVERS["for each ServerConfig:<br/>new Server(loop, sc)"]
-    SERVERS --> BIND["binds one ServerSocketChannel<br/>per port, registers OP_ACCEPT"]
-    MAIN --> HOOK["Runtime.addShutdownHook(...)<br/>close servers -> loop.stop()"]
+    MAIN --> LOOP["new EventLoop(sessions, 15s)<br/>the ONLY thread, ONE Selector"]
+    MAIN --> ROUTER["new Router(config, sessions, metrics, loop)<br/>shared across all servers"]
+    MAIN --> SERVERS["new ListenerGroup(loop, config)"]
+    SERVERS --> BIND["binds one ServerSocketChannel<br/>per unique port, registers OP_ACCEPT"]
+    MAIN --> HOOK["Runtime.addShutdownHook(...)<br/>close listeners -> loop.stop()"]
     MAIN --> RUN["loop.run()<br/>blocks forever; the server 'is' this call"]
 ```
 
@@ -79,30 +79,31 @@ Responsibility notes:
 - [`Main`](../src/httpserver/Main.java) owns no logic itself; it only assembles
   objects. The idle timeout constant (15 s) is defined here and passed into the
   loop.
-- [`ConfigLoader`](../src/httpserver/ConfigLoader.java) turns raw JSON into
+- [`ConfigLoader`](../src/httpserver/config/ConfigLoader.java) turns raw JSON into
   typed objects with defaults (`host=0.0.0.0`, `index=index.html`,
   `client_max_body_size=1 MB`) and startup validation: ports within 1–65535,
   redirect codes limited to 301/302, at most one `default: true` server.
-- [`Server`](../src/httpserver/Server.java) is deliberately thin: for each port
-  in `config.ports` it calls `loop.listen(host:port, config)`, so **one logical
-  server can listen on many ports** and all of them are just channels in the
-  same shared selector ("listen on multiple ports and instantiate multiple
-  servers").
-- Server selection is **port-based**: the `ServerConfig` is captured on the
-  listening channel's key attachment, no Host-header virtual hosts.
+- [`ListenerGroup`](../src/httpserver/server/ListenerGroup.java) is deliberately
+  thin: for each unique port in the config it calls `loop.listen(address,
+  port, group)`, so **one logical server can listen on many ports** and all of
+  them are just channels in the same shared selector ("listen on multiple
+  ports and instantiate multiple servers").
+- Server selection uses the **port and the `Host` header**: each `Listener`
+  holds the virtual servers for its port, and `Router.resolveServer(port,
+  host)` picks the matching host, then the default server.
 
 ---
 
 ## 3. The EventLoop Reactor
 
-[`EventLoop`](../src/httpserver/EventLoop.java) implements the classic
+[`EventLoop`](../src/httpserver/server/EventLoop.java) implements the classic
 **reactor pattern** — non-blocking scheduling of every socket on one thread.
 
 Key mechanism — the **attachment trick**: every `SelectionKey` carries an object
 describing what it is:
 
 - a private `Listener` wrapper (this channel is a listening socket, tied to a
-  `ServerConfig`), or
+  virtual servers for that port), or
 - a `Connection` (this channel is an accepted client socket).
 
 ```java
@@ -140,7 +141,7 @@ while (running) {
 
 ## 4. The Connection Read/Write State Machine
 
-[`Connection`](../src/httpserver/Connection.java) is the per-client state
+[`Connection`](../src/httpserver/server/Connection.java) is the per-client state
 machine. It buffers bytes; it never parses HTTP itself (`RequestParser` does)
 and never decides what to serve (`Router` does).
 
@@ -168,7 +169,7 @@ stateDiagram-v2
 ```
 
 Transitions are recomputed by
-[`updateInterest()`](../src/httpserver/Connection.java):
+[`updateInterest()`](../src/httpserver/server/Connection.java):
 
 | Condition | Next interest |
 |---|---|
@@ -183,6 +184,9 @@ Notable behaviors:
   from the inbound buffer, and try again — so several requests arriving in one
   read are all answered, and later requests on a kept-alive socket reuse the
   same `Connection` object.
+- **One read and one write per select**: `onReadable()` does one `read()` and
+  `onWritable()` does one `write()`. If more data or space is ready, the
+  selector calls again on the next turn.
 - **Backpressure without blocking**: `onWritable()` returns as soon as a kernel
   send buffer is full; the selector re-notifies when the socket drains.
 - **Hard input cap**: more than `client_max_body_size + 64 KB` in the inbound
@@ -194,9 +198,11 @@ Notable behaviors:
 
 ## 5. Router Dispatch Decision Order
 
-[`Router`](../src/httpserver/Router.java) turns a `(ServerConfig, HttpRequest)`
-pair into an `HttpResponse`. `handle()` wraps `route()` in a catch-all → 500,
-so the event thread is never killed by dispatch logic.
+[`Router`](../src/httpserver/routing/Router.java) turns a `(port, HttpRequest)`
+pair into an `HttpResponse`. `dispatch()` wraps `route()` in a catch-all → 500,
+so the event thread is never killed by dispatch logic. Normal routes answer at
+once through a callback. A CGI route returns a `CgiJob`; the event loop polls
+it, and the callback runs later with the response.
 
 Decision order inside `route()` — this exact sequence matters:
 
@@ -228,11 +234,11 @@ flowchart TD
 Supporting responsibilities:
 
 - **Route matching** lives in
-  [`ServerConfig.matchRoute()`](../src/httpserver/ServerConfig.java): nginx-style
+  [`Router.matchRoute()`](../src/httpserver/routing/Router.java): nginx-style
   **longest-prefix** matching, boundary-safe (`/uploadx` does *not* match
   `/upload`; `/` is the catch-all).
 - **Request framing** lives in
-  [`RequestParser`](../src/httpserver/RequestParser.java): a pure static
+  [`RequestParser`](../src/httpserver/http/RequestParser.java): a pure static
   function `parse(data, maxBody) → Result`, where `Result` is a sum type
   (`INCOMPLETE` / `COMPLETE` + `consumedBytes` / `ERROR` + status code). It
   handles `\r\n\r\n` header termination, `Content-Length` bodies, and chunked
@@ -249,11 +255,11 @@ Supporting responsibilities:
   optional `Status:` header). No reader threads are used. A **5 s timeout**
   kills a hanging script, and output over 4 MB is killed and answered with
   500. While a job runs, its connection stops reading and other clients go on.
-- **Error pages** live in [`error`](../src/httpserver/error.java): a configured
+- **Error pages** live in [`ErrorPageHandler`](../src/httpserver/handler/ErrorPageHandler.java): a configured
   custom page (with `{{message}}` / `{{code}}` placeholder substitution) if
   present, otherwise built-in HTML — for 400/403/404/405/413/500.
 - **Sessions** live in
-  [`utils/`](../src/httpserver/utils/): `SessionManager` keeps an in-memory
+  [`session/`](../src/httpserver/session/): `SessionManager` keeps an in-memory
   `ConcurrentHashMap` of `Session` objects keyed by a 32-hex-char `SecureRandom`
   id; `Cookie` is only header parse/serialize. Eviction is driven by the
   EventLoop's sweep, not by the Router.
@@ -316,7 +322,7 @@ behavior; the objects mirror it one-to-one:
 ```mermaid
 flowchart LR
     APP["AppConfig"] --> EP["error_pages: 400, 404, ...<br/>consumed by error.build()"]
-    APP --> SRV["servers: [ServerConfig]<br/>one Server, one listener per port"]
+    APP --> SRV["servers: [VirtualServerConfig]<br/>one Listener per port, virtual servers grouped by port"]
     SRV --> ID["name / host / ports[] / default<br/>binding identity"]
     SRV --> DEF["root / index / client_max_body_size<br/>server-wide defaults"]
     SRV --> ROUTES["routes: [RouteConfig]<br/>ordered location table, longest-prefix match"]
@@ -327,7 +333,7 @@ flowchart LR
     ROUTES --> RDM["redirect, redirect_code<br/>redirect mode"]
 ```
 
-The `Connection` is born holding the `ServerConfig` of the listener that
-accepted it, so every later request on that socket is automatically dispatched
-against the right server and route table — the config objects *are* the strategy
-selection data.
+The `Connection` is born holding the port of the listener that accepted it, so
+every later request on that socket is dispatched against the right virtual
+server (by `Host` header, then default) and route table — the config objects
+*are* the strategy selection data.

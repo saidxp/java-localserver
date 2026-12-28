@@ -28,11 +28,11 @@ java -cp out httpserver.Main config.json
 flowchart TD
     Main --> ConfigLoader["ConfigLoader<br/>parse + validate config.json"]
     Main --> EventLoop["one shared EventLoop<br/>a single Selector on a single thread"]
-    EventLoop --> Server["Server(s)<br/>each binds a listening ServerSocketChannel<br/>per port (OP_ACCEPT)"]
+    EventLoop --> Listeners["ListenerGroup / Listener<br/>one listening ServerSocketChannel<br/>per port (OP_ACCEPT)"]
     EventLoop --> Connection["Connection<br/>per-client non-blocking state machine<br/>(OP_READ / OP_WRITE)"]
     Main --> Router["Router"]
     Router --> redirect["redirect"]
-    Router --> CGIHandler["CGIHandler"]
+    Router --> CgiHandler["CgiHandler"]
     Router --> upload["upload"]
     Router --> delete["delete"]
     Router --> session["session"]
@@ -50,16 +50,16 @@ Key classes (package `httpserver`):
 |------|----------------|
 | `Main.java` | Entry point: load/validate config, start servers, run loop, clean shutdown |
 | `EventLoop.java` | Single-thread `Selector` loop; accept/dispatch; idle sweep; never-crash guards |
-| `Server.java` | Binds each configured host:port to a listening channel on the shared loop |
+| `ListenerGroup.java` / `Listener.java` | Bind one listening channel for each unique port on the shared loop; hold the virtual servers for that port |
 | `Connection.java` | Non-blocking per-client read/write buffers, keep-alive, pipelining, timeouts |
 | `RequestParser.java` | Incremental HTTP parse: headers, Content-Length, **chunked** decode, 413 |
-| `HttpRequest.java` / `HttpResponse.java` | Request/response models + HTTP/1.1 serialization |
+| `HttpRequest.java` / `HttpResponse.java` / `ResponseWriter.java` | Request/response models + HTTP/1.1 serialization |
 | `Router.java` | Route match, method checks (405), redirect, static, dir index/listing, upload, delete, session |
 | `CgiHandler.java` / `CgiJob.java` | Starts `.py` (python3) or `.pl` (perl) CGI; the event loop polls the job and reads its output without blocking (`PATH_INFO`, stdin body, output headers, 5 s timeout) |
-| `error.java` | Error pages 400/403/404/405/413/500 (custom file or built-in default) |
-| `ConfigLoader.java` / `AppConfig` / `ServerConfig` / `RouteConfig` | Configuration model |
-| `Json.java` | Dependency-free JSON parser for `config.json` |
-| `utils/Cookie.java`, `utils/Session.java`, `utils/SessionManager.java` | Cookie parsing + server-side sessions |
+| `ErrorPageHandler.java` | Error pages 400/403/404/405/413/500 (custom file or built-in default) |
+| `config/ConfigLoader.java`, `ConfigValidator.java`, `ConfigMapper.java`, `AppConfig`, `VirtualServerConfig`, `RouteConfig` | Configuration model |
+| `config/JsonParser.java` | Dependency-free JSON parser for `config.json` |
+| `session/Cookie.java`, `session/Session.java`, `session/SessionManager.java` | Cookie parsing + server-side sessions |
 
 ## Requirement coverage
 
@@ -72,7 +72,7 @@ Key classes (package `httpserver`):
 | GET, POST, DELETE | `Router` handles all three (plus HEAD). |
 | File uploads | `POST` to an `upload:true` route — raw body or `multipart/form-data` saved to disk. |
 | Cookies and sessions | `/session` sets a `SESSIONID` cookie and tracks per-session visit counts in memory. |
-| Error pages 400/403/404/405/413/500 | `error.java` + `error_pages/`. |
+| Error pages 400/403/404/405/413/500 | `ErrorPageHandler.java` + `error_pages/`. |
 | Event-driven non-blocking I/O | `Selector` + non-blocking `SocketChannel`s. |
 | Chunked and unchunked requests | `RequestParser` decodes both framings. |
 | Correct HTTP status | Statuses set throughout (`HttpStatus`). |
