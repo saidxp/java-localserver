@@ -140,7 +140,7 @@ public final class ConfigMapper {
         }
 
         String root = m.get("root") == null ? null : String.valueOf(m.get("root"));
-        String index = str(m.get("index"), "index.html");
+        String index = m.get("index") == null ? null : String.valueOf(m.get("index"));
         boolean listing = Boolean.TRUE.equals(m.get("directory_listing"));
         String dirResp = m.get("directory_response") == null ? null : String.valueOf(m.get("directory_response"));
         String cgiExt = m.get("cgi_extension") == null ? null : String.valueOf(m.get("cgi_extension"));
