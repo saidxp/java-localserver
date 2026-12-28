@@ -120,14 +120,15 @@ public class EventLoop implements PendingJobs {
     /** Poll pending jobs, drop finished ones, and let them send responses. */
     private void pollJobs() {
         if (jobs.isEmpty()) return;
-        Iterator<PendingJob> it = jobs.iterator();
-        while (it.hasNext()) {
-            PendingJob job = it.next();
+        // Snapshot the list: a finished job's callback may process a pipelined
+        // request and schedule a new job while we are still iterating.
+        for (PendingJob job : new ArrayList<>(jobs)) {
+            if (!jobs.contains(job)) continue;
             try {
-                if (job.poll()) it.remove();
+                if (job.poll()) jobs.remove(job);
             } catch (Exception e) {
                 System.err.println("[eventloop] pending job failed: " + e);
-                it.remove();
+                jobs.remove(job);
                 try {
                     job.cancel();
                 } catch (Exception ignored) { }
