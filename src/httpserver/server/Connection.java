@@ -36,6 +36,9 @@ public class Connection {
     private long lastActivity = System.currentTimeMillis();
     private boolean closeAfterWrite = false;
     private boolean closing = false;
+    private boolean waitingForJob = false;
+    private boolean inDispatch = false;
+    private PendingJob pendingJob = null;
 
     public Connection(SocketChannel channel, int port, long maxBody, Router router) {
         this.channel = channel;
@@ -85,7 +88,7 @@ public class Connection {
 
     /** Try to consume every complete request currently buffered (pipelining). */
     private void processBuffered() {
-        while (!closing) {
+        while (!closing && !closeAfterWrite && !waitingForJob) {
             byte[] data = inbound.toByteArray();
             if (data.length == 0) return;
 
@@ -101,25 +104,42 @@ public class Connection {
                 case COMPLETE: {
                     HttpRequest req = res.request;
                     boolean keepAlive = req.keepAlive();
-                    HttpResponse resp;
-                    try {
-                        resp = router.handle(port, req);
-                    } catch (Exception e) {
-                        resp = routerError(HttpStatus.INTERNAL_SERVER_ERROR);
-                        closeAfterWrite = true;
-                    }
-                    enqueue(ResponseWriter.write(resp, keepAlive));
-                    if (!keepAlive) {
-                        closeAfterWrite = true;
-                        consume(res.consumedBytes);
-                        return; // connection ends after the reply
-                    }
-
                     // Drop the bytes this request consumed, keep any pipelined remainder.
                     consume(res.consumedBytes);
-                    continue; // handle a pipelined request already in the buffer
+                    waitingForJob = true;
+                    inDispatch = true;
+                    try {
+                        pendingJob = router.dispatch(port, req, resp -> onResponse(resp, keepAlive));
+                    } catch (Exception e) {
+                        waitingForJob = false;
+                        pendingJob = null;
+                        enqueue(ResponseWriter.write(routerError(HttpStatus.INTERNAL_SERVER_ERROR), false));
+                        closeAfterWrite = true;
+                        return;
+                    } finally {
+                        inDispatch = false;
+                    }
+                    if (waitingForJob) return; // CGI job runs on the event loop
+                    if (!keepAlive) return;    // connection ends after the reply
+                    continue;                  // handle a pipelined request
                 }
             }
+        }
+    }
+
+    /**
+     * Router callback. It runs inside dispatch() for a ready response, or
+     * from the event loop when a CGI job finishes.
+     */
+    private void onResponse(HttpResponse resp, boolean keepAlive) {
+        if (closing) return;
+        pendingJob = null;
+        waitingForJob = false;
+        enqueue(ResponseWriter.write(resp, keepAlive));
+        if (!keepAlive) closeAfterWrite = true;
+        if (!inDispatch) {
+            processBuffered();
+            updateInterest();
         }
     }
 
@@ -160,6 +180,8 @@ public class Connection {
         if (closing || key == null || !key.isValid()) return;
         if (!outbound.isEmpty()) {
             key.interestOps(SelectionKey.OP_WRITE);
+        } else if (waitingForJob) {
+            key.interestOps(0); // no reads while a CGI job runs
         } else if (closeAfterWrite) {
             close();
         } else {
@@ -169,6 +191,11 @@ public class Connection {
 
     public void close() {
         closing = true;
+        waitingForJob = false;
+        if (pendingJob != null) {
+            pendingJob.cancel();
+            pendingJob = null;
+        }
         try {
             if (key != null) key.cancel();
         } catch (Exception ignored) { }

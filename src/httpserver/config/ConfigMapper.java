@@ -40,7 +40,12 @@ public final class ConfigMapper {
             int idx = 0;
             for (Object s : (List<?>) serversNode) {
                 VirtualServerConfig sc = parseServer(s, "servers[" + idx + "]", errors);
-                if (sc != null) servers.add(sc);
+                if (sc == null) {
+                    // Keep the index aligned so ConfigLoader can drop this server.
+                    sc = new VirtualServerConfig("", "", List.of(), false,
+                            "", "index.html", 0L, List.of());
+                }
+                servers.add(sc);
                 idx++;
             }
         }
@@ -141,6 +146,7 @@ public final class ConfigMapper {
         String cgiExt = m.get("cgi_extension") == null ? null : String.valueOf(m.get("cgi_extension"));
         boolean upload = Boolean.TRUE.equals(m.get("upload"));
         boolean session = Boolean.TRUE.equals(m.get("session"));
+        boolean metrics = Boolean.TRUE.equals(m.get("metrics"));
         String redirect = m.get("redirect") == null ? null : String.valueOf(m.get("redirect"));
         int redirectCode = (int) longOf(m.get("redirect_code"), 301L);
 
@@ -154,7 +160,7 @@ public final class ConfigMapper {
         }
 
         return new RouteConfig(routePath, Collections.unmodifiableSet(new LinkedHashSet<>(methods)),
-                root, index, listing, dirResp, cgiExt, upload, session, redirect, redirectStatus);
+                root, index, listing, dirResp, cgiExt, upload, session, redirect, redirectStatus, metrics);
     }
 
     private static String str(Object o, String def) {

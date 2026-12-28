@@ -5,70 +5,100 @@ import httpserver.config.VirtualServerConfig;
 import httpserver.http.HttpRequest;
 import httpserver.http.HttpResponse;
 import httpserver.http.HttpStatus;
-import httpserver.util.ProcessRunner;
+import httpserver.server.PendingJob;
+import httpserver.server.PendingJobs;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
- * Runs one CGI script (Python .py). The process work is in
- * {@link ProcessRunner} and the output parsing is in
- * {@link CgiOutputParser}. This class only maps an HTTP request to a script
- * call and maps the result back to an HTTP response.
+ * Runs one CGI script (.py with python3, .pl with perl). {@link CgiJob}
+ * starts the process and reads its output on the event loop; this class maps
+ * an HTTP request to a script call and maps the result back to an HTTP
+ * response.
  */
-public final class CgiHandler implements Handler {
+public final class CgiHandler {
 
     private static final long TIMEOUT_MS = 5_000;
-    private static final String INTERPRETER = "python3";
 
     private final ErrorPageHandler errors;
+    private final PendingJobs jobs;
 
-    public CgiHandler(ErrorPageHandler errors) {
+    public CgiHandler(ErrorPageHandler errors, PendingJobs jobs) {
         this.errors = errors;
+        this.jobs = jobs;
     }
 
-    @Override
-    public HttpResponse handle(HttpRequest request, VirtualServerConfig server, RouteConfig route) {
+    /**
+     * Answer now (error), or return a job that the event loop polls. The
+     * callback gets the response exactly once, now or later.
+     */
+    public PendingJob handle(HttpRequest request, VirtualServerConfig server, RouteConfig route,
+                             Consumer<HttpResponse> onResponse) {
         Path target = Handler.resolveTarget(request, server, route);
-        if (target == null) return errors.build(HttpStatus.FORBIDDEN, "Forbidden path");
-        if (!Files.isRegularFile(target)) {
-            return errors.build(HttpStatus.NOT_FOUND, "CGI script not found");
+        if (target == null) {
+            onResponse.accept(errors.build(HttpStatus.FORBIDDEN, "Forbidden path"));
+            return null;
         }
-        HttpResponse resp = run(target, request.path(), request);
-        return Handler.applyHead(request.method(), resp);
+        if (!Files.isRegularFile(target)) {
+            onResponse.accept(errors.build(HttpStatus.NOT_FOUND, "CGI script not found"));
+            return null;
+        }
+        String interpreter = interpreterFor(target);
+        if (interpreter == null) {
+            onResponse.accept(errors.build(HttpStatus.INTERNAL_SERVER_ERROR, "Unsupported CGI script type"));
+            return null;
+        }
+
+        CgiJob job;
+        try {
+            job = CgiJob.start(
+                    List.of(interpreter, target.toString()),
+                    target.getParent() == null ? null : target.getParent().toFile(),
+                    buildEnv(request, request.path(), target),
+                    request.body(),
+                    TIMEOUT_MS,
+                    result -> onResponse.accept(buildResponse(result, request)));
+        } catch (Exception e) {
+            onResponse.accept(errors.build(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "CGI execution failed: " + e.getMessage()));
+            return null;
+        }
+        jobs.schedule(job);
+        return job;
     }
 
-    private HttpResponse run(Path scriptPath, String pathInfo, HttpRequest req) {
-        ProcessRunner.Result result = ProcessRunner.run(
-                List.of(INTERPRETER, scriptPath.toString()),
-                scriptPath.getParent() == null ? null : scriptPath.getParent().toFile(),
-                buildEnv(req, pathInfo, scriptPath),
-                req.body(),
-                TIMEOUT_MS);
-
+    private HttpResponse buildResponse(CgiJob.Result result, HttpRequest req) {
         switch (result.failure) {
             case TIMED_OUT:
-                return error500("CGI timed out");
+                return errors.build(HttpStatus.INTERNAL_SERVER_ERROR, "CGI timed out");
             case READ_FAILED:
-                return error500("CGI output read failed: " + result.detail);
-            case EXEC_FAILED:
-                return error500("CGI execution failed: " + result.detail);
-            case INTERRUPTED:
-                return error500("CGI interrupted");
+                return errors.build(HttpStatus.INTERNAL_SERVER_ERROR,
+                        "CGI output read failed: " + result.detail);
+            case OVERFLOW:
+                return errors.build(HttpStatus.INTERNAL_SERVER_ERROR, "CGI output too large");
             default:
                 break;
         }
-
         if (result.exitCode != 0 && result.stdout.length == 0) {
-            return error500("CGI exited " + result.exitCode + ": "
-                    + new String(result.stderr, StandardCharsets.UTF_8).trim());
+            return errors.build(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "CGI exited " + result.exitCode + ": "
+                            + new String(result.stderr, StandardCharsets.UTF_8).trim());
         }
+        return Handler.applyHead(req.method(), CgiOutputParser.parse(result.stdout));
+    }
 
-        return CgiOutputParser.parse(result.stdout);
+    private static String interpreterFor(Path scriptPath) {
+        String name = scriptPath.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (name.endsWith(".py")) return "python3";
+        if (name.endsWith(".pl")) return "perl";
+        return null;
     }
 
     /** Build the CGI/1.1 environment variables for this request. */
@@ -86,10 +116,4 @@ public final class CgiHandler implements Handler {
         return env;
     }
 
-    private static HttpResponse error500(String msg) {
-        return HttpResponse.builder(HttpStatus.INTERNAL_SERVER_ERROR)
-                .header("Content-Type", "text/plain; charset=utf-8")
-                .body("500 Internal Server Error: " + msg)
-                .build();
-    }
 }

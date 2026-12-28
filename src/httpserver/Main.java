@@ -5,6 +5,7 @@ import httpserver.config.ConfigLoader;
 import httpserver.routing.Router;
 import httpserver.server.EventLoop;
 import httpserver.server.ListenerGroup;
+import httpserver.server.ServerMetrics;
 import httpserver.session.SessionManager;
 
 import java.io.IOException;
@@ -38,12 +39,14 @@ public class Main {
         }
 
         SessionManager sessions = new SessionManager();
-        Router router = new Router(config, sessions);
+        ServerMetrics metrics = new ServerMetrics();
 
         final EventLoop loop;
         final ListenerGroup listeners;
         try {
-            loop = new EventLoop(router, sessions, IDLE_TIMEOUT_MS);
+            loop = new EventLoop(sessions, IDLE_TIMEOUT_MS);
+            Router router = new Router(config, sessions, metrics, loop);
+            loop.setRouter(router);
             System.out.println("LocalServer starting from " + configFile.toAbsolutePath());
             listeners = new ListenerGroup(loop, config);
         } catch (IOException e) {

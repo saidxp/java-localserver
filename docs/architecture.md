@@ -9,19 +9,26 @@ the class design splits the work into five layers, each with one clear job.
 
 ## 1. Layered Responsibility Breakdown
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ BOOTSTRAP   Main → ConfigLoader/AppConfig → Server      │  runs once at startup
-├─────────────────────────────────────────────────────────┤
-│ EVENT CORE  EventLoop (Selector, accept, sweep)         │  the heart, 1 thread
-├─────────────────────────────────────────────────────────┤
-│ CONNECTION  Connection → RequestParser                  │  per-client state machine
-├─────────────────────────────────────────────────────────┤
-│ DOMAIN      HttpRequest / HttpResponse / HttpStatus     │  pure data, no I/O
-├─────────────────────────────────────────────────────────┤
-│ DISPATCH    Router → RouteConfig/ServerConfig           │  decides what to do
-│             CGIHandler / error / Session* / Cookie      │  actually does it
-└─────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph BOOTSTRAP["BOOTSTRAP - runs once at startup"]
+        Main["Main"] --> ConfigLoader["ConfigLoader / AppConfig"] --> Server["Server"]
+    end
+    subgraph EVENT["EVENT CORE - the heart, 1 thread"]
+        EventLoop["EventLoop<br/>Selector, accept, sweep"]
+    end
+    subgraph CONN["CONNECTION - per-client state machine"]
+        Connection["Connection"] --> RequestParser["RequestParser"]
+    end
+    subgraph DOMAIN["DOMAIN - pure data, no I/O"]
+        Http["HttpRequest / HttpResponse / HttpStatus"]
+    end
+    subgraph DISPATCH["DISPATCH - decides what to do and does it"]
+        Router["Router -> RouteConfig / ServerConfig"]
+        Handlers["CGIHandler / error / Session* / Cookie"]
+        Router --> Handlers
+    end
+    BOOTSTRAP --> EVENT --> CONN --> DOMAIN --> DISPATCH
 ```
 
 The OOP "contract" of every class — what it owns and what it must never do:
@@ -37,7 +44,7 @@ The OOP "contract" of every class — what it owns and what it must never do:
 | [`HttpRequest`](../src/httpserver/HttpRequest.java) / [`HttpResponse`](../src/httpserver/HttpResponse.java) | request/response data + (de)serialization | do I/O or routing |
 | [`Router`](../src/httpserver/Router.java) | strategy choice + all guards (403/404/405/413) | throw to the caller |
 | [`ServerConfig`](../src/httpserver/ServerConfig.java) / [`RouteConfig`](../src/httpserver/RouteConfig.java) | declarative behavior per server/location | change at runtime (all fields `final`) |
-| [`CGIHandler`](../src/httpserver/CGIHandler.java) | subprocess lifecycle + CGI protocol | block forever (hard 5s timeout) |
+| [`CgiHandler`](../src/httpserver/handler/CgiHandler.java) / [`CgiJob`](../src/httpserver/handler/CgiJob.java) | CGI protocol + one running child process | block the event loop (polled; 5 s timeout) |
 | [`error`](../src/httpserver/error.java) | always produce a valid error page | fail (falls back to built-in HTML) |
 | [`SessionManager`](../src/httpserver/utils/SessionManager.java) / [`Session`](../src/httpserver/utils/Session.java) / [`Cookie`](../src/httpserver/utils/Cookie.java) | session state, cookie parse/build | know about routes |
 
@@ -54,24 +61,17 @@ Two invariants the whole design protects:
 
 ## 2. Startup Flow (Bootstrap Layer)
 
-```
-main(args)
-   │
-   ├─► ConfigLoader.load(config.json)          fail fast → exit(1) on bad config
-   │       └─► AppConfig → [ServerConfig → [RouteConfig…]]
-   │
-   ├─► new SessionManager()                    shared across all servers
-   ├─► new Router(config, sessions)            shared across all servers
-   │
-   ├─► new EventLoop(router, sessions, 15s)    the ONLY thread, ONE Selector
-   │
-   ├─► for each ServerConfig:
-   │       new Server(loop, sc)                binds one ServerSocketChannel
-   │                                           per port, registers OP_ACCEPT
-   │
-   ├─► Runtime.addShutdownHook(...)            close servers → loop.stop()
-   │
-   └─► loop.run()                              blocks forever; the server "is" this call
+```mermaid
+flowchart TD
+    MAIN["main(args)"] --> LOAD["ConfigLoader.load(config.json)<br/>fail fast -> exit(1) on bad config"]
+    LOAD --> APP["AppConfig -> [ServerConfig -> [RouteConfig...]]"]
+    MAIN --> SM["new SessionManager()<br/>shared across all servers"]
+    MAIN --> ROUTER["new Router(config, sessions)<br/>shared across all servers"]
+    MAIN --> LOOP["new EventLoop(router, sessions, 15s)<br/>the ONLY thread, ONE Selector"]
+    MAIN --> SERVERS["for each ServerConfig:<br/>new Server(loop, sc)"]
+    SERVERS --> BIND["binds one ServerSocketChannel<br/>per port, registers OP_ACCEPT"]
+    MAIN --> HOOK["Runtime.addShutdownHook(...)<br/>close servers -> loop.stop()"]
+    MAIN --> RUN["loop.run()<br/>blocks forever; the server 'is' this call"]
 ```
 
 Responsibility notes:
@@ -108,9 +108,11 @@ describing what it is:
 ```java
 while (running) {
     selector.select(1000)              // block ≤1s until some socket is ready
+                                       // (10 ms while a CGI job runs)
     for each ready key:
         dispatch(key)                  // route by attachment type;
                                        // any exception → close just that key
+    pollJobs()                         // poll CGI jobs, send finished replies
     sweep()                            // every tick:
 }                                      //   close connections idle > 15s,
                                        //   evict sessions idle > 4×15s
@@ -119,6 +121,9 @@ while (running) {
 - `dispatch(key)`
   - attachment is `Listener` and `key.isAcceptable()` → `accept(...)`
   - attachment is `Connection` → `onReadable()` or `onWritable()`
+- `pollJobs()`: calls `poll()` on each pending `PendingJob`. A `CgiJob` checks
+  the child process, drains ready stdout/stderr bytes, and sends the response
+  through its callback when done. A finished job is removed from the list.
 - `accept(...)`: `serverSocketChannel.accept()`, set the client socket
   **non-blocking**, create `new Connection(client, listener.config, router)`,
   register it with `OP_READ` and the connection as attachment, then
@@ -141,32 +146,25 @@ and never decides what to serve (`Router` does).
 
 State diagram (the interest-op set *is* the state):
 
-```
-                    bytes arrive / peer sends FIN
-      ┌──────────────────────────────────────────────────┐
-      │                                                  │
-      ▼                                                  │
- ┌─────────┐  onReadable(): append to inbound,           │
- │ OP_READ │── RequestParser.parse(inbound) ──┬─ INCOMPLETE ── stay in OP_READ
- └─────────┘                                  │            (wait for more bytes)
-      ▲                    COMPLETE ──────────┤
-      │                                       │  Router.handle() → HttpResponse
-      │                    ERROR ─────────────┤  → outbound.enqueue(toBuffer)
-      │                    (400/413: enqueue  │  consume(bytesUsed) — keep any
-      │                     error page too)   │  pipelined remainder, loop again
-      │                                       ▼
-      │                            outbound non-empty
-      │                                       │
-      │                                       ▼
-      │                                 ┌──────────┐  onWritable(): channel.write(buf)
-      │                                 │ OP_WRITE │── if buf.hasRemaining() → stay, wait
-      │                                 └──────────┘     for next notification (no block)
-      │                                       │
-      │            all flushed, still keep-alive│      all flushed, closeAfterWrite
-      └─────────────────────────────────────────┘                │
-                                                                 ▼
-                                                            close(): cancel key,
-                                                            socket.close()
+```mermaid
+stateDiagram-v2
+    [*] --> OP_READ
+    OP_READ --> OP_READ: INCOMPLETE - wait for more bytes
+    OP_READ --> OP_WRITE: COMPLETE or ERROR - handle route, enqueue response
+    note right of OP_READ
+        onReadable(): append bytes to inbound,
+        RequestParser.parse(inbound)
+        ERROR (400/413): enqueue error page too
+    end note
+    OP_WRITE --> OP_WRITE: onWritable() - partial write, buf.hasRemaining()
+    OP_WRITE --> OP_READ: all flushed and keep-alive
+    OP_WRITE --> Closed: all flushed and closeAfterWrite
+    note right of OP_WRITE
+        onWritable(): channel.write(buf)
+        stay and wait for the next notification
+    end note
+    Closed: close(): cancel key, socket.close()
+    Closed --> [*]
 ```
 
 Transitions are recomputed by
@@ -202,34 +200,29 @@ so the event thread is never killed by dispatch logic.
 
 Decision order inside `route()` — this exact sequence matters:
 
-```
- 1. path contains ".."                 → 403    (traversal guard on request target)
- 2. server.matchRoute(path) == null    → 404
- 3. method not in route.methods        → 405 + Allow header    (HEAD rides on GET;
-                                                                 OPTIONS always ok;
-                                                                 empty methods = GET/HEAD)
- 4. route.isRedirect()                 → 301/302 + Location (+ tiny HTML body,
-                                                                 empty for HEAD)
- 5. resolveUnder(root, stripped path)  → 403 if the resolved file escapes the
-                                         route's root (filesystem traversal guard)
- 6. route.session                      → session response: Cookie.parseRequest →
-                                         SessionManager.resolve → Set-Cookie if new
-                                         → visit counter from Session.increment
- 7. route.isCgi() && path ends cgiExt  → CGIHandler.run(script, PATH_INFO, req)
- 8. switch (method):
-      GET / HEAD  → serveStatic():
-                      regular file          → 200 + Content-Type by extension
-                      directory + index     → serve index (must stay under dir)
-                      directory + directoryResponse → serve that file
-                      directory + directoryListing  → generated HTML listing
-                      otherwise             → 403 (listing denied) / 404
-      POST        → route.upload ? handleUpload() : 405
-                      multipart/form-data   → parse parts, sanitize filenames,
-                                              write under dir, 201 {"saved":[…]}
-                      raw body              → name from ?name= or "upload-<ts>", 201
-      DELETE      → handleDelete(): regular file → delete, 201 {"deleted":…}
-                      directory → 403; missing → 404
-      other       → 501 Not Implemented
+```mermaid
+flowchart TD
+    START["route(): exact order matters"] --> D1{"1. path contains '..'?"}
+    D1 -->|yes| E403["403 - traversal guard on request target"]
+    D1 -->|no| D2{"2. server.matchRoute(path) == null?"}
+    D2 -->|yes| E404["404"]
+    D2 -->|no| D3{"3. method not in route.methods?"}
+    D3 -->|yes| E405["405 + Allow header<br/>HEAD rides on GET; OPTIONS always ok;<br/>empty methods = GET/HEAD"]
+    D3 -->|no| D4{"4. route.isRedirect()?"}
+    D4 -->|yes| RED["301/302 + Location<br/>(+ tiny HTML body, empty for HEAD)"]
+    D4 -->|no| D5{"5. resolveUnder(root, stripped path)<br/>escapes route root?"}
+    D5 -->|yes| E403
+    D5 -->|no| D6{"6. route.session?"}
+    D6 -->|yes| SES["session response:<br/>Cookie.parseRequest -> SessionManager.resolve<br/>-> Set-Cookie if new<br/>-> visit counter from Session.increment"]
+    D6 -->|no| D7{"7. route.isCgi() && path ends cgiExt?"}
+    D7 -->|yes| CGI["CgiHandler starts a CgiJob;<br/>the event loop polls it and answers later"]
+    D7 -->|no| M{"8. switch (method)"}
+    M -->|"GET / HEAD"| ST["serveStatic():<br/>regular file -> 200 + Content-Type by extension<br/>directory + index -> serve index (must stay under dir)<br/>directory + directoryResponse -> serve that file<br/>directory + directoryListing -> generated HTML listing<br/>otherwise -> 403 (listing denied) / 404"]
+    M -->|"POST"| UP{"route.upload?"}
+    UP -->|no| E405
+    UP -->|yes| UPH["handleUpload():<br/>multipart/form-data -> parse parts, sanitize filenames,<br/>write under dir, 201 saved<br/>raw body -> name from ?name= or upload-ts, 201"]
+    M -->|"DELETE"| DEL["handleDelete():<br/>regular file -> delete, 201 deleted<br/>directory -> 403; missing -> 404"]
+    M -->|"other"| E501["501 Not Implemented"]
 ```
 
 Supporting responsibilities:
@@ -245,12 +238,17 @@ Supporting responsibilities:
   handles `\r\n\r\n` header termination, `Content-Length` bodies, and chunked
   transfer-encoding decoding, all enforced against `client_max_body_size`.
 - **CGI** lives in
-  [`CGIHandler`](../src/httpserver/CGIHandler.java): `ProcessBuilder("python3",
-  script)` — no shell, so no command injection — with `PATH_INFO`,
-  `QUERY_STRING`, `REQUEST_METHOD`, `CONTENT_LENGTH`, etc. in the environment,
-  request body piped to stdin, output re-parsed (headers block + body,
-  optional `Status:` header), CWD set to the script's directory, and a **5 s
-  hard timeout** so a hanging script cannot freeze the single event thread.
+  [`CgiHandler`](../src/httpserver/handler/CgiHandler.java) and
+  [`CgiJob`](../src/httpserver/handler/CgiJob.java): `ProcessBuilder` starts
+  `python3` or `perl` with the script — no shell, so no command injection —
+  with `PATH_INFO`, `QUERY_STRING`, `REQUEST_METHOD`, `CONTENT_LENGTH`, etc. in
+  the environment, the request body in a temp file fed to stdin, and CWD set to
+  the script's directory. `CgiJob` is a `PendingJob`: the event loop polls it
+  each turn, reads only output bytes that are ready (`available()`), and checks
+  the exit code without waiting. The output is re-parsed (headers block + body,
+  optional `Status:` header). No reader threads are used. A **5 s timeout**
+  kills a hanging script, and output over 4 MB is killed and answered with
+  500. While a job runs, its connection stops reading and other clients go on.
 - **Error pages** live in [`error`](../src/httpserver/error.java): a configured
   custom page (with `{{message}}` / `{{code}}` placeholder substitution) if
   present, otherwise built-in HTML — for 400/403/404/405/413/500.
@@ -266,34 +264,36 @@ Supporting responsibilities:
 
 The complete journey of one `GET /` on a keep-alive connection:
 
-```
-Browser                    port 8080            EventLoop          Connection        RequestParser       Router           HttpResponse
-   │                          │                     │                  │                  │               │                 │
-   │── TCP SYN ──────────────►│                     │                  │                  │               │                 │
-   │                          │── OP_ACCEPT ───────►│                  │                  │               │                 │
-   │                          │                     │─ accept() ──────►│                  │               │                 │
-   │                          │                     │  new Connection(client,             │               │                 │
-   │                          │                     │    Listener.config /* server */,    │               │                 │
-   │                          │                     │    router); register OP_READ        │               │                 │
-   │                          │                     │                  │                  │               │                 │
-   │── "GET / HTTP/1.1\r\n…──►│                     │                  │                  │               │                 │
-   │                          │                     │── onReadable()──►│                  │               │                 │
-   │                          │                     │                  │─ append bytes ──►│               │                 │
-   │                          │                     │                  │                  │ parse(data)   │                 │
-   │                          │                     │                  │◄─ COMPLETE(req, ─│              │                 │
-   │                          │                     │                  │    consumed) ────│              │                 │
-   │                          │                     │                  │─ handle(server, req) ──────────►│                 │
-   │                          │                     │                  │                  │  matchRoute → static index.html │
-   │                          │                     │                  │◄─ HttpResponse(200, bytes) ─────│                 │
-   │                          │                     │                  │─ toBuffer(keepAlive) ──────────────────────────►│  │
-   │                          │                     │                  │◄─ ByteBuffer ──────────────────────────────────│  │
-   │                          │                     │                  │ enqueue → OP_WRITE                            │  │
-   │                          │                     │── onWritable()──►│                  │               │                 │
-   │◄── "HTTP/1.1 200 …body" ─│◄────────────────────│◄─ channel.write ─│                  │               │                 │
-   │                          │                     │                  │ flushed → OP_READ (keep-alive)                      │
-   │                          │                     │                  │                  │               │                 │
-   │── (next request, same socket → reuses this Connection; processBuffered loop) ────────│               │                 │
-   │── Connection: close / idle > 15s ─────────────►│                  │ closeAfterWrite / sweep → close()                   │
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant P as port 8080
+    participant L as EventLoop
+    participant C as Connection
+    participant R as RequestParser
+    participant T as Router
+    participant S as HttpResponse
+
+    B->>P: TCP SYN
+    P->>L: OP_ACCEPT
+    L->>C: accept() - new Connection(client, Listener.config, router)<br/>register OP_READ
+    B->>P: GET / HTTP/1.1 ...
+    P->>L: readable
+    L->>C: onReadable()
+    C->>R: append bytes, parse(data)
+    R-->>C: COMPLETE(req, consumed)
+    C->>T: handle(server, req)
+    T->>T: matchRoute -> static index.html
+    T-->>C: HttpResponse(200, bytes)
+    C->>S: toBuffer(keepAlive)
+    S-->>C: ByteBuffer
+    C->>C: enqueue -> OP_WRITE
+    L->>C: onWritable()
+    C->>P: channel.write(buf)
+    P-->>B: HTTP/1.1 200 ... body
+    C->>C: flushed -> OP_READ (keep-alive)
+    Note over B,C: Next request on the same socket reuses this Connection<br/>(processBuffered loop)
+    Note over B,C: Connection: close or idle > 15s -> closeAfterWrite / sweep -> close()
 ```
 
 Failure paths at a glance:
@@ -313,19 +313,18 @@ Failure paths at a glance:
 `config.json` (parsed by `ConfigLoader`) is the single source of runtime
 behavior; the objects mirror it one-to-one:
 
-```
-AppConfig
- ├── error_pages: {400: "...", 404: "...", ...}      → consumed by error.build()
- └── servers: [ServerConfig]                          → one Server, one listener per port
-       ├── name / host / ports[] / default            → binding identity
-       ├── root / index / client_max_body_size        → server-wide defaults
-       └── routes: [RouteConfig]                      → ordered location table, longest-prefix match
-             ├── path, methods[]                      → 405 enforcement
-             ├── root, index, directory_listing,
-             │   directory_response                   → static serving knobs
-             ├── cgi_extension                        → CGI mode
-             ├── upload / session                     → POST-upload / session modes
-             └── redirect, redirect_code              → redirect mode
+```mermaid
+flowchart LR
+    APP["AppConfig"] --> EP["error_pages: 400, 404, ...<br/>consumed by error.build()"]
+    APP --> SRV["servers: [ServerConfig]<br/>one Server, one listener per port"]
+    SRV --> ID["name / host / ports[] / default<br/>binding identity"]
+    SRV --> DEF["root / index / client_max_body_size<br/>server-wide defaults"]
+    SRV --> ROUTES["routes: [RouteConfig]<br/>ordered location table, longest-prefix match"]
+    ROUTES --> RM["path, methods[]<br/>405 enforcement"]
+    ROUTES --> SSN["root, index, directory_listing,<br/>directory_response<br/>static serving knobs"]
+    ROUTES --> CGIM["cgi_extension<br/>CGI mode"]
+    ROUTES --> UPL["upload / session<br/>POST-upload / session modes"]
+    ROUTES --> RDM["redirect, redirect_code<br/>redirect mode"]
 ```
 
 The `Connection` is born holding the `ServerConfig` of the listener that

@@ -24,12 +24,19 @@ java -cp out httpserver.Main config.json
 
 ## Architecture (one thread, event-driven)
 
-```
-Main  ->  ConfigLoader (parse + validate config.json)
-      ->  one shared EventLoop  (a single Selector on a single thread)
-             Server(s)  : each binds a listening ServerSocketChannel per port (OP_ACCEPT)
-             Connection : per-client non-blocking state machine (OP_READ / OP_WRITE)
-      ->  Router  ->  { redirect | CGIHandler | upload | delete | session | static }
+```mermaid
+flowchart TD
+    Main --> ConfigLoader["ConfigLoader<br/>parse + validate config.json"]
+    Main --> EventLoop["one shared EventLoop<br/>a single Selector on a single thread"]
+    EventLoop --> Server["Server(s)<br/>each binds a listening ServerSocketChannel<br/>per port (OP_ACCEPT)"]
+    EventLoop --> Connection["Connection<br/>per-client non-blocking state machine<br/>(OP_READ / OP_WRITE)"]
+    Main --> Router["Router"]
+    Router --> redirect["redirect"]
+    Router --> CGIHandler["CGIHandler"]
+    Router --> upload["upload"]
+    Router --> delete["delete"]
+    Router --> session["session"]
+    Router --> static["static"]
 ```
 
 The single blocking point is `selector.select()`, the Java/NIO analogue of
@@ -48,7 +55,7 @@ Key classes (package `httpserver`):
 | `RequestParser.java` | Incremental HTTP parse: headers, Content-Length, **chunked** decode, 413 |
 | `HttpRequest.java` / `HttpResponse.java` | Request/response models + HTTP/1.1 serialization |
 | `Router.java` | Route match, method checks (405), redirect, static, dir index/listing, upload, delete, session |
-| `CGIHandler.java` | Runs `.py` via `ProcessBuilder` (`PATH_INFO`, stdin body, output headers, timeout) |
+| `CgiHandler.java` / `CgiJob.java` | Starts `.py` (python3) or `.pl` (perl) CGI; the event loop polls the job and reads its output without blocking (`PATH_INFO`, stdin body, output headers, 5 s timeout) |
 | `error.java` | Error pages 400/403/404/405/413/500 (custom file or built-in default) |
 | `ConfigLoader.java` / `AppConfig` / `ServerConfig` / `RouteConfig` | Configuration model |
 | `Json.java` | Dependency-free JSON parser for `config.json` |
@@ -59,7 +66,7 @@ Key classes (package `httpserver`):
 | Subject requirement | Where / how |
 |---------------------|-------------|
 | Never crash | Every handler is wrapped; a bad connection only closes itself. `EventLoop` catches `IOException`/`RuntimeException`/`OOM`. Test: server survives malformed + oversized + 300 concurrent. |
-| Timeout long requests | Idle connections closed after 15 s (`EventLoop.sweep`); CGI killed after 5 s (`CGIHandler`). |
+| Timeout long requests | Idle connections closed after 15 s (`EventLoop.sweep`); CGI job killed after 5 s (`CgiJob`). |
 | Multiple ports + multiple servers | `config.json` main server on `8080`+`8081`; second server on `9090`. |
 | One process, one thread | A single `EventLoop` thread drives all `Selector`s. |
 | GET, POST, DELETE | `Router` handles all three (plus HEAD). |
@@ -69,7 +76,7 @@ Key classes (package `httpserver`):
 | Event-driven non-blocking I/O | `Selector` + non-blocking `SocketChannel`s. |
 | Chunked and unchunked requests | `RequestParser` decodes both framings. |
 | Correct HTTP status | Statuses set throughout (`HttpStatus`). |
-| CGI via `ProcessBuilder` | `CGIHandler` passes script as first arg, sets `PATH_INFO`, runs with the script dir as CWD. |
+| CGI via `ProcessBuilder` | `CgiHandler` starts `python3` or `perl` with the script, sets `PATH_INFO`, runs with the script dir as CWD; the event loop polls the `CgiJob` for output. |
 | Config: host/ports/default/errors/body-limit/routes | `config.json` (see below). |
 
 ## Configuration
@@ -94,10 +101,11 @@ No regex is required.
 
 ## Notes & limitations
 
-- **CGI blocks the loop briefly.** CGI runs synchronously in the event thread
-  (bounded by a 5 s kill). Pure static traffic is fully non-blocking; mixing
-  long CGIs with heavy static load would serialize. Kept single-threaded per the
-  subject's "one thread" rule.
+- **CGI runs as a polled job on the event loop.** No reader threads and no
+  blocking wait. The loop starts the script, polls it (select timeout 10 ms
+  while a job runs), and reads only output bytes that are ready. The job is
+  killed after 5 s or when its output passes 4 MB. While a script runs, its
+  connection waits and does not block other clients.
 - Output bodies are always `Content-Length` delimited (chunked is only decoded on
   requests, as required).
 - Sessions are in-memory (lost on restart) and evicted when idle.

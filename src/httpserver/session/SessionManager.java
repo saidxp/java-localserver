@@ -32,6 +32,9 @@ public final class SessionManager {
         return new Resolved(fresh, true);
     }
 
+    /** Number of sessions currently in memory. */
+    public int size() { return sessions.size(); }
+
     /** Remove sessions idle for longer than {@code ttlMillis}. */
     public void evictExpired(long ttlMillis) {
         long now = System.currentTimeMillis();

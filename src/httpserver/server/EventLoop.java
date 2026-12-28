@@ -17,22 +17,36 @@ import java.util.Set;
 
 /**
  * Single-threaded non-blocking event loop. The only class pair (with Connection)
- * that touches Selector / SocketChannel.
+ * that touches Selector / SocketChannel. Also polls pending jobs, such as CGI
+ * processes, on the same thread.
  */
-public class EventLoop {
+public class EventLoop implements PendingJobs {
+
+    private static final long IDLE_SELECT_MS = 1000;
+    private static final long JOB_SELECT_MS = 10;
 
     private final Selector selector;
-    private final Router router;
     private final SessionManager sessions;
     private final long idleTimeoutMs;
+    private final List<PendingJob> jobs = new ArrayList<>();
 
+    private Router router;
     private volatile boolean running = false;
 
-    public EventLoop(Router router, SessionManager sessions, long idleTimeoutMs) throws IOException {
-        this.router = router;
+    public EventLoop(SessionManager sessions, long idleTimeoutMs) throws IOException {
         this.sessions = sessions;
         this.idleTimeoutMs = idleTimeoutMs;
         this.selector = Selector.open();
+    }
+
+    public void setRouter(Router router) {
+        this.router = router;
+    }
+
+    /** Add a job. The event loop polls it until it finishes. */
+    @Override
+    public void schedule(PendingJob job) {
+        jobs.add(job);
     }
 
     /** Open a listening channel for one host:port and start accepting on it. */
@@ -50,7 +64,10 @@ public class EventLoop {
         running = true;
         while (running) {
             try {
-                int ready = selector.select(1000); // wake every second for sweeps
+                // Short timeout while jobs run, so CGI output and exit are
+                // noticed quickly without blocking the loop.
+                long wait = jobs.isEmpty() ? IDLE_SELECT_MS : JOB_SELECT_MS;
+                int ready = selector.select(wait);
                 if (ready > 0) {
                     Set<SelectionKey> keys = selector.selectedKeys();
                     Iterator<SelectionKey> it = keys.iterator();
@@ -65,6 +82,7 @@ public class EventLoop {
                         }
                     }
                 }
+                pollJobs();
                 sweep();
             } catch (IOException e) {
                 // A select() failure is exceptional; keep the server up by retrying.
@@ -94,10 +112,27 @@ public class EventLoop {
         if (client == null) return; // spurious
         client.configureBlocking(false);
         Connection conn = new Connection(client, listener.port(),
-                listener.primaryServer().clientMaxBodySize(), router);
-        SelectionKey clientKey =         client.register(selector, SelectionKey.OP_READ, conn);
+                listener.maxBodySize(), router);
+        SelectionKey clientKey = client.register(selector, SelectionKey.OP_READ, conn);
         conn.bindKey(clientKey);
+    }
 
+    /** Poll pending jobs, drop finished ones, and let them send responses. */
+    private void pollJobs() {
+        if (jobs.isEmpty()) return;
+        Iterator<PendingJob> it = jobs.iterator();
+        while (it.hasNext()) {
+            PendingJob job = it.next();
+            try {
+                if (job.poll()) it.remove();
+            } catch (Exception e) {
+                System.err.println("[eventloop] pending job failed: " + e);
+                it.remove();
+                try {
+                    job.cancel();
+                } catch (Exception ignored) { }
+            }
+        }
     }
 
     private void sweep() {

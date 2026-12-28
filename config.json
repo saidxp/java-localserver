@@ -19,7 +19,7 @@
         {
           "path": "/files",
           "methods": ["GET", "HEAD"],
-          "root": "www",
+          "root": "www/files",
           "directory_listing": true
         },
         {
@@ -37,6 +37,13 @@
           "directory_listing": false
         },
         {
+          "path": "/cgi-perl",
+          "methods": ["GET", "HEAD", "POST"],
+          "root": "www/cgi",
+          "cgi_extension": ".pl",
+          "directory_listing": false
+        },
+        {
           "path": "/session",
           "methods": ["GET", "HEAD"],
           "root": "www",
@@ -47,6 +54,11 @@
           "methods": ["GET", "HEAD"],
           "redirect": "/index.html",
           "redirect_code": 301
+        },
+        {
+          "path": "/metrics",
+          "methods": ["GET", "HEAD"],
+          "metrics": true
         }
       ]
     },

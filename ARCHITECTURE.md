@@ -49,6 +49,7 @@ flowchart TD
 - `Deque<ByteBuffer> outbound` — responses that are not fully sent.
 - `long lastActivity` — used by `sweep()` to close idle clients.
 - `boolean closeAfterWrite`, `closing` — the state of the connection.
+- `PendingJob pendingJob`, `waitingForJob` — the CGI job this connection waits for, if any.
 
 The `Connection` object is the attachment of the `SelectionKey`. So the
 `Selector` is the table of open connections: one key, one connection.
@@ -76,7 +77,9 @@ to.
 ```
 while (running) {
     select(1000)        // wait for ready keys, wake every second
+                        // (10 ms while a CGI job runs)
     for each ready key: dispatch(key)
+    pollJobs()          // poll pending CGI jobs, send finished replies
     sweep()             // close idle clients, drop old sessions
 }
 ```
@@ -108,21 +111,25 @@ sends 413 and closes. Then it calls `processBuffered`.
 - `INCOMPLETE` — wait for more bytes. The loop stops.
 - `ERROR` — send the error page (`error.java`) and close.
 - `COMPLETE` — take the `HttpRequest`, call the router, queue the reply, and
-  remove only the bytes of that request. The rest stays for pipelining.
+  remove only the bytes of that request. The rest stays for pipelining. For a
+  CGI route the router starts a `CgiJob`; the reply comes later from
+  `pollJobs()`, and the connection stops reading until it arrives.
 
 ### 7. Route
 
 `Router.handle(server, request)` chooses one handler by the longest matching
 route prefix:
 
-| Situation | Handler |
-| --- | --- |
-| Route has a redirect | `moved` -> 301 |
-| Route has a CGI extension | `CGIHandler` runs the script |
-| `POST` to an upload route | write the body to a file |
-| `DELETE` | delete the file |
-| `/session` | read or set the session cookie |
-| Anything else | static file, index file, or directory listing |
+```mermaid
+flowchart TD
+    H["Router.handle(server, request)<br/>longest-prefix route match"] --> M{"Method check<br/>and route kind"}
+    M -->|"route has a redirect"| R["moved -> 301"]
+    M -->|"route has a CGI extension"| C["CGIHandler starts a CgiJob;<br/>the event loop polls it"]
+    M -->|"POST to an upload route"| U["write the body to a file"]
+    M -->|"DELETE"| D["delete the file"]
+    M -->|"/session"| S["read or set the session cookie"]
+    M -->|"anything else"| F["static file, index file,<br/>or directory listing"]
+```
 
 Before the handler, the router checks the method against the route's
 `allowed_methods`, and builds the 403, 404 or 405 error page when needed.
@@ -131,7 +138,9 @@ Before the handler, the router checks the method against the route's
 
 Handlers return an `HttpResponse`: status, headers, body bytes. `toBuffer`
 writes the status line and headers, adds `Content-Length` (or the chunked
-framing), and adds the body.
+framing), and adds the body. The router passes a callback: it runs at once for
+normal routes, and from the event loop for a CGI job. `CgiJob` reads only the
+output bytes that are ready, so no reader thread is used.
 
 ### 9. Write
 
@@ -175,7 +184,7 @@ Every line of code, what the OS or Java does, and what changes in memory.
 | 20 | `processBuffered()` | `data = inbound.toByteArray()` | a copy of the 78 bytes |
 | 21 | `RequestParser.parse(data, maxBody)` | finds `\r\n\r\n`, splits the request line and headers, reads `Content-Length`, builds an `HttpRequest` | `COMPLETE` + request + `consumedBytes` |
 | 22 | `req.keepAlive()` | checks the version and the `Connection:` header | `true` |
-| 23 | `router.handle(server, req)` | longest route prefix match, method check, then file / CGI / upload / session | an `HttpResponse`: status 200 + body |
+| 23 | `router.dispatch(port, req, callback)` | longest route prefix match, method check, then file / upload / session; a CGI route starts a `CgiJob` and answers later | an `HttpResponse`: status 200 + body (or a pending CGI job) |
 | 24 | `resp.toBuffer(keepAlive)` | builds `HTTP/1.1 200 OK` + headers + body into one `ByteBuffer` | a ready-to-send `ByteBuffer` |
 | 25 | `enqueue(buf)` | adds it to `outbound` | `outbound` has 1 item |
 | 26 | `consume(consumedBytes)` | drops the used bytes, keeps the rest (pipelining) | `inbound` is empty, or holds request 2 |

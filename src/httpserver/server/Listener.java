@@ -29,6 +29,15 @@ public final class Listener {
         return servers.get(0);
     }
 
+    /** Largest body limit among servers on this port. */
+    public long maxBodySize() {
+        long max = 0;
+        for (VirtualServerConfig s : servers) {
+            max = Math.max(max, s.clientMaxBodySize());
+        }
+        return max;
+    }
+
     public void close() {
         try {
             channel.close();

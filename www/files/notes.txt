@@ -1,0 +1,1 @@
+This file is served by the /files/ directory listing route.

@@ -20,12 +20,15 @@ public record RouteConfig(
         boolean upload,
         boolean session,
         String redirect,
-        HttpStatus redirectCode
+        HttpStatus redirectCode,
+        boolean metrics
 ) {
 
-    // <=> \ {<=>} 
-    public boolean accepts(HttpMethod method) {
-        return methods.isEmpty() || methods.contains(method);
+    public RouteConfig(String path, Set<HttpMethod> methods, String root, String index,
+                       boolean directoryListing, String directoryResponse, String cgiExtension,
+                       boolean upload, boolean session, String redirect, HttpStatus redirectCode) {
+        this(path, methods, root, index, directoryListing, directoryResponse,
+                cgiExtension, upload, session, redirect, redirectCode, false);
     }
 
     public boolean isRedirect() { return redirect != null; }
