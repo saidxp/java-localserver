@@ -47,12 +47,17 @@ public final class ConfigValidator {
 
             // Port collisions and duplicate defaults are checked across servers.
             if (sc.ports() != null) {
+                Set<String> seenKeys = new HashSet<>();
                 for (int k = 0; k < sc.ports().size(); k++) {
                     int port = sc.ports().get(k);
                     String pp = p + ".ports[" + k + "]";
                     String key = sc.host() + ":" + port;
-                    if (port >= 1 && port <= 65535 && !hostPorts.add(key)) {
-                        errors.add(pp + ": duplicate host/port " + key);
+                    if (port >= 1 && port <= 65535) {
+                        boolean newInServer = seenKeys.add(key);
+                        boolean newGlobally = hostPorts.add(key);
+                        if (!newInServer || !newGlobally) {
+                            errors.add(pp + ": duplicate host/port " + key);
+                        }
                     }
                     if (sc.isDefault()) {
                         Integer prev = defaultOnPort.get(port);
@@ -108,11 +113,14 @@ public final class ConfigValidator {
                 conflicts.add(p + ".name: duplicate server name '" + sc.name() + "'");
             }
             List<String> keys = new ArrayList<>();
+            Set<String> seenKeys = new HashSet<>();
             for (int k = 0; k < sc.ports().size(); k++) {
                 int port = sc.ports().get(k);
                 String key = sc.host() + ":" + port;
                 keys.add(key);
-                if (hostPorts.contains(key)) {
+                if (!seenKeys.add(key)) {
+                    conflicts.add(p + ".ports[" + k + "]: duplicate host/port " + key);
+                } else if (hostPorts.contains(key)) {
                     conflicts.add(p + ".ports[" + k + "]: duplicate host/port " + key);
                 }
                 if (sc.isDefault()) {
