@@ -130,6 +130,14 @@ public final class RequestParser {
             for (String v : e.getValue()) builder.addHeader(e.getKey(), v);
         }
 
+        // HTTP/1.1 requires a Host header.
+        if (version.equalsIgnoreCase("HTTP/1.1")) {
+            List<String> hosts = headerMap.get("host");
+            if (hosts == null || hosts.isEmpty() || hosts.get(0).trim().isEmpty()) {
+                return Result.error(HttpStatus.BAD_REQUEST, "Missing Host header");
+            }
+        }
+
         // 3) Body framing.
         String te = firstHeader(headerMap, "transfer-encoding");
         String cl = firstHeader(headerMap, "content-length");

@@ -6,6 +6,7 @@ import httpserver.config.VirtualServerConfig;
 import httpserver.handler.CgiHandler;
 import httpserver.handler.DeleteHandler;
 import httpserver.handler.ErrorPageHandler;
+import httpserver.handler.Handler;
 import httpserver.handler.MetricsHandler;
 import httpserver.handler.RedirectHandler;
 import httpserver.handler.SessionHandler;
@@ -94,11 +95,15 @@ public final class Router {
             // Never let an exception kill the event thread: answer 500.
             resp = errors.build(HttpStatus.INTERNAL_SERVER_ERROR, "Internal error: " + e.getMessage());
         }
-        deliver(resp, onResponse);
+        deliver(req, resp, onResponse);
         return null;
     }
 
-    private void deliver(HttpResponse resp, Consumer<HttpResponse> onResponse) {
+    private void deliver(HttpRequest req, HttpResponse resp, Consumer<HttpResponse> onResponse) {
+        if (req != null && req.method() == HttpMethod.HEAD
+                && resp.forcedContentLength() < 0) {
+            resp = Handler.applyHead(HttpMethod.HEAD, resp);
+        }
         metrics.record(resp.statusCode());
         onResponse.accept(resp);
     }
@@ -161,27 +166,27 @@ public final class Router {
 
         // Path-traversal guard on the request target itself.
         if (path.contains("..")) {
-            deliver(errors.build(HttpStatus.FORBIDDEN, "Forbidden path"), onResponse);
+            deliver(req, errors.build(HttpStatus.FORBIDDEN, "Forbidden path"), onResponse);
             return null;
         }
 
         RouteConfig route = matchRoute(server, path);
         if (route == null) {
-            deliver(errors.build(HttpStatus.NOT_FOUND, "No route for " + path), onResponse);
+            deliver(req, errors.build(HttpStatus.NOT_FOUND, "No route for " + path), onResponse);
             return null;
         }
 
         Set<HttpMethod> allowed = allowedMethods(route);
         HttpMethod method = req.method();
         if (!isMethodAllowed(method, allowed)) {
-            deliver(methodNotAllowed(req, allowed), onResponse);
+            deliver(req, methodNotAllowed(req, allowed), onResponse);
             return null;
         }
 
         if (route.isCgi() && path.endsWith(route.cgiExtension())) {
-            return cgiHandler.handle(req, server, route, resp -> deliver(resp, onResponse));
+            return cgiHandler.handle(req, server, route, resp -> deliver(req, resp, onResponse));
         }
-        deliver(dispatch(req, server, route, method), onResponse);
+        deliver(req, dispatch(req, server, route, method), onResponse);
         return null;
     }
 

@@ -2,6 +2,10 @@ package httpserver.http;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,6 +42,10 @@ public final class ResponseWriter {
         addHeader(headers, "Content-Length", Integer.toString(cl));
         if (!hasHeader(headers, "Connection")) {
             addHeader(headers, "Connection", keepAlive ? "keep-alive" : "close");
+        }
+        if (!hasHeader(headers, "Date")) {
+            addHeader(headers, "Date", OffsetDateTime.now(ZoneOffset.UTC)
+                    .format(DateTimeFormatter.RFC_1123_DATE_TIME.withLocale(Locale.US)));
         }
 
         for (Map.Entry<String, List<String>> e : headers.entrySet()) {
