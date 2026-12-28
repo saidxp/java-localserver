@@ -55,7 +55,7 @@ Two invariants the whole design protects:
    subject's tips advise).
 2. **Every failure path still returns a valid HTTP response** — per-key
    exception isolation in the `EventLoop` loop, plus a catch-all in
-   `Router.handle()` that answers 500.
+   `Router.dispatch(...)` that answers 500.
 
 ---
 
@@ -126,7 +126,7 @@ while (running) {
   the child process, drains ready stdout/stderr bytes, and sends the response
   through its callback when done. A finished job is removed from the list.
 - `accept(...)`: `serverSocketChannel.accept()`, set the client socket
-  **non-blocking**, create `new Connection(client, listener.config, router)`,
+  **non-blocking**, create `new Connection(client, listener.port(), listener.maxBodySize(), router)`,
   register it with `OP_READ` and the connection as attachment, then
   `conn.bindKey(clientKey)` so the connection can later change its own interest
   set.
@@ -227,7 +227,7 @@ flowchart TD
     M -->|"POST"| UP{"route.upload?"}
     UP -->|no| E405
     UP -->|yes| UPH["handleUpload():<br/>multipart/form-data -> parse parts, sanitize filenames,<br/>write under dir, 201 saved<br/>raw body -> name from ?name= or upload-ts, 201"]
-    M -->|"DELETE"| DEL["handleDelete():<br/>regular file -> delete, 201 deleted<br/>directory -> 403; missing -> 404"]
+    M -->|"DELETE"| DEL["handleDelete():<br/>regular file -> delete, 200 OK<br/>directory -> 403; missing -> 404"]
     M -->|"other"| E501["501 Not Implemented"]
 ```
 
@@ -282,16 +282,16 @@ sequenceDiagram
 
     B->>P: TCP SYN
     P->>L: OP_ACCEPT
-    L->>C: accept() - new Connection(client, Listener.config, router)<br/>register OP_READ
+    L->>C: accept() - new Connection(client, listener.port(), listener.maxBodySize(), router)<br/>register OP_READ
     B->>P: GET / HTTP/1.1 ...
     P->>L: readable
     L->>C: onReadable()
     C->>R: append bytes, parse(data)
     R-->>C: COMPLETE(req, consumed)
-    C->>T: handle(server, req)
+    C->>T: dispatch(port, req, callback)
     T->>T: matchRoute -> static index.html
     T-->>C: HttpResponse(200, bytes)
-    C->>S: toBuffer(keepAlive)
+    C->>S: ResponseWriter.write(resp, keepAlive)
     S-->>C: ByteBuffer
     C->>C: enqueue -> OP_WRITE
     L->>C: onWritable()
@@ -308,7 +308,7 @@ Failure paths at a glance:
 |---|---|---|
 | bytes exceed `client_max_body_size` mid-read | `Connection` | 413, close after write |
 | malformed request line / headers > 64 KB / bad chunk framing | `RequestParser` → `Connection` | 400 error page, close after write |
-| route handler throws | `Router.handle` catch-all | 500 |
+| route handler throws | `Router.dispatch` catch-all | 500 |
 | anything thrown inside dispatch | `EventLoop` | connection dropped, loop survives |
 | no activity for 15 s | `EventLoop.sweep()` | connection closed silently |
 

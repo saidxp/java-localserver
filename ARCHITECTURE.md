@@ -30,7 +30,7 @@ flowchart TD
     F --> G[onReadable reads bytes into the inbound buffer]
     G --> H{RequestParser: complete request?}
     H -- INCOMPLETE --> F
-    H -- COMPLETE --> I[Router.handle picks the route<br/>Router.java]
+    H -- COMPLETE --> I[Router.dispatch picks the route<br/>Router.java]
     I --> J[Route makes an HttpResponse<br/>HttpResponse.java]
     J --> K[Bytes wait in the outbound queue, sent on OP_WRITE]
     K --> L{Keep-alive?}
@@ -118,12 +118,12 @@ ready, the selector calls `onReadable` again.
 
 ### 7. Route
 
-`Router.handle(server, request)` chooses one handler by the longest matching
+`Router.handle(int port, HttpRequest)` (and `Router.dispatch(...)`) chooses one handler by the longest matching
 route prefix:
 
 ```mermaid
 flowchart TD
-    H["Router.handle(server, request)<br/>longest-prefix route match"] --> M{"Method check<br/>and route kind"}
+    H["Router.handle(int port, HttpRequest)<br/>longest-prefix route match"] --> M{"Method check<br/>and route kind"}
     M -->|"route has a redirect"| R["moved -> 301"]
     M -->|"route has a CGI extension"| C["CgiHandler starts a CgiJob;<br/>the event loop polls it"]
     M -->|"POST to an upload route"| U["write the body to a file"]
@@ -133,11 +133,11 @@ flowchart TD
 ```
 
 Before the handler, the router checks the method against the route's
-`allowed_methods`, and builds the 403, 404 or 405 error page when needed.
+`methods`, and builds the 403, 404 or 405 error page when needed.
 
 ### 8. Make the reply
 
-Handlers return an `HttpResponse`: status, headers, body bytes. `toBuffer`
+Handlers return an `HttpResponse`: status, headers, body bytes. `ResponseWriter.write(...)`
 writes the status line and headers, adds `Content-Length` (or the chunked
 framing), and adds the body. The router passes a callback: it runs at once for
 normal routes, and from the event loop for a CGI job. `CgiJob` reads only the
@@ -174,7 +174,7 @@ Every line of code, what the OS or Java does, and what changes in memory.
 | 9 | `key.isAcceptable()` | asks if `OP_ACCEPT` is ready | `true` |
 | 10 | `server.accept()` | kernel: take 1 connection out of the queue | a **new** `SocketChannel`; the queue is now 0; the client has its own socket |
 | 11 | `client.configureBlocking(false)` | non-blocking on the new socket too | the loop can never hang on this client |
-| 12 | `new Connection(client, listener.config, router)` | your object: channel + server + router + 2 empty buffers | heap: 1 `Connection`, `inbound` empty, `outbound` empty |
+| 12 | `new Connection(client, listener.port(), listener.maxBodySize(), router)` | your object: channel + server + router + 2 empty buffers | heap: 1 `Connection`, `inbound` empty, `outbound` empty |
 | 13 | `client.register(selector, OP_READ, conn)` | the selector adds this channel, watches "readable", label = the `Connection` | the selector has 2 keys: listener + this client |
 | 14 | `conn.bindKey(clientKey)` | the connection keeps its key, to change interest later | `conn.key = clientKey` |
 | 15 | loop -> `select(1000)` again | kernel waits; the client sends `GET / HTTP/1.1...`; the client key becomes readable | `select` returns 1 |
@@ -186,7 +186,7 @@ Every line of code, what the OS or Java does, and what changes in memory.
 | 21 | `RequestParser.parse(data, maxBody)` | finds `\r\n\r\n`, splits the request line and headers, reads `Content-Length`, builds an `HttpRequest` | `COMPLETE` + request + `consumedBytes` |
 | 22 | `req.keepAlive()` | checks the version and the `Connection:` header | `true` |
 | 23 | `router.dispatch(port, req, callback)` | longest route prefix match, method check, then file / upload / session; a CGI route starts a `CgiJob` and answers later | an `HttpResponse`: status 200 + body (or a pending CGI job) |
-| 24 | `resp.toBuffer(keepAlive)` | builds `HTTP/1.1 200 OK` + headers + body into one `ByteBuffer` | a ready-to-send `ByteBuffer` |
+| 24 | `ResponseWriter.write(resp, keepAlive)` | builds `HTTP/1.1 200 OK` + headers + body into one `ByteBuffer` | a ready-to-send `ByteBuffer` |
 | 25 | `enqueue(buf)` | adds it to `outbound` | `outbound` has 1 item |
 | 26 | `consume(consumedBytes)` | drops the used bytes, keeps the rest (pipelining) | `inbound` is empty, or holds request 2 |
 | 27 | `updateInterest()` | `outbound` not empty -> `key.interestOps(OP_WRITE)` | the selector watches this key for **write** |
@@ -215,7 +215,7 @@ private void processBuffered() {
         ...
         case COMPLETE: {
             ...
-            enqueue(resp.toBuffer(keepAlive));
+            enqueue(ResponseWriter.write(resp, keepAlive));
             consume(res.consumedBytes);    // drop 1 request, keep the rest
             break;
 
