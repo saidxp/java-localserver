@@ -28,15 +28,21 @@ public final class StaticFileHandler implements Handler {
         Path target = Handler.resolveTarget(request, server, route);
         if (target == null) return errors.build(HttpStatus.FORBIDDEN, "Forbidden path");
 
-        HttpResponse resp = serveStatic(server, route, target);
+        HttpResponse resp = serveStatic(request, server, route, target);
         return Handler.applyHead(request.method(), resp);
     }
 
-    private HttpResponse serveStatic(VirtualServerConfig server, RouteConfig route, Path target) {
+    private HttpResponse serveStatic(HttpRequest request, VirtualServerConfig server, RouteConfig route, Path target) {
         try {
             if (Files.isRegularFile(target)) return fileResponse(target);
 
             if (Files.isDirectory(target)) {
+                if (route.directoryListing() && request.path() != null
+                        && !request.path().endsWith("/")) {
+                    return HttpResponse.builder(HttpStatus.MOVED_PERMANENTLY)
+                            .header("Location", request.path() + "/")
+                            .build();
+                }
                 String indexName = route.index() != null ? route.index() : server.index();
                 Path indexFile = target.resolve(indexName).normalize();
                 if (Files.isRegularFile(indexFile) && indexFile.startsWith(target)) {
