@@ -38,6 +38,7 @@ public class Connection {
     private boolean closing = false;
     private boolean waitingForJob = false;
     private boolean inDispatch = false;
+    private boolean peerClosed = false;
     private PendingJob pendingJob = null;
 
     public Connection(SocketChannel channel, int port, long maxBody, Router router) {
@@ -58,11 +59,10 @@ public class Connection {
      * per select; if more bytes are ready, the selector calls again.
      */
     public void onReadable() throws IOException {
-        lastActivity = System.currentTimeMillis();
-
         ByteBuffer tmp = ByteBuffer.allocate(READ_CHUNK);
         int n = channel.read(tmp);
         if (n > 0) {
+            lastActivity = System.currentTimeMillis();
             tmp.flip();
             byte[] chunk = new byte[tmp.remaining()];
             tmp.get(chunk);
@@ -75,14 +75,32 @@ public class Connection {
                 return;
             }
         } else if (n == -1) {
-            // Peer closed. If we have buffered bytes, still try to parse them.
+            // Peer closed (EOF). Do not refresh lastActivity on EOF, so the
+            // idle sweep can still reclaim a stuck connection as a fallback.
+            peerClosed = true;
             if (inbound.size() == 0) {
                 close();
                 return;
             }
+        } else {
+            // n == 0: no bytes available right now; nothing to do.
+            updateInterest();
+            return;
         }
 
         processBuffered();
+
+        // Peer closed and we still hold unconsumed (incomplete) bytes: no
+        // more data will ever arrive, so stop waiting and close.
+        if (peerClosed && !closing && inbound.size() > 0) {
+            close();
+            return;
+        }
+        // Peer closed and every request is handled with no pending job: close.
+        if (peerClosed && !closing && !waitingForJob && outbound.isEmpty() && !closeAfterWrite) {
+            close();
+            return;
+        }
         updateInterest();
     }
 
@@ -103,7 +121,7 @@ public class Connection {
                     return;
                 case COMPLETE: {
                     HttpRequest req = res.request;
-                    boolean keepAlive = req.keepAlive();
+                    boolean keepAlive = req.keepAlive() && !peerClosed;
                     // Drop the bytes this request consumed, keep any pipelined remainder.
                     consume(res.consumedBytes);
                     waitingForJob = true;
@@ -136,7 +154,7 @@ public class Connection {
         pendingJob = null;
         waitingForJob = false;
         enqueue(ResponseWriter.write(resp, keepAlive));
-        if (!keepAlive) closeAfterWrite = true;
+        if (!keepAlive || peerClosed) closeAfterWrite = true;
         if (!inDispatch) {
             processBuffered();
             updateInterest();
