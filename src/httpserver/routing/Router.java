@@ -186,6 +186,11 @@ public final class Router {
         if (route.isCgi() && path.endsWith(route.cgiExtension())) {
             return cgiHandler.handle(req, server, route, resp -> deliver(req, resp, onResponse));
         }
+        if (route.isCgi()) {
+            // A non-CGI file under a CGI route must not be served as source.
+            deliver(req, errors.build(HttpStatus.FORBIDDEN, "Forbidden path"), onResponse);
+            return null;
+        }
         deliver(req, dispatch(req, server, route, method), onResponse);
         return null;
     }
